@@ -11,6 +11,7 @@ import {
   plannerConfigured,
   recordPlanningPlan,
   storeValidatedPlan,
+  sweepPlanningPlans,
   type CommandPlanRow,
 } from "@/lib/integrations/planner";
 import { formatPlanMessage, validatePlan } from "@/lib/planner";
@@ -62,6 +63,22 @@ export async function GET(request: Request) {
   // No job id: the panel is picking up the plan that is already
   // waiting for a decision (e.g. one started from the CommandBar).
   if (!jobId) {
+    // Server-side completion first: a plan whose own poll was
+    // abandoned may have finished since — finalize stranded rows so
+    // the pickup below can present it. Best-effort: a sweep failure
+    // must never break the pickup.
+    if (plannerConfigured()) {
+      try {
+        const data = await getDashboardData();
+        if (data.source === "database") {
+          await transaction(async (client) => {
+            await sweepPlanningPlans(client, () => buildPlannerContext(data.projects, data.agents));
+          });
+        }
+      } catch {
+        // The sweep is opportunistic; the pickup continues without it.
+      }
+    }
     const pending = await transaction(async (client) => latestPendingPlan(client));
     if (!pending) return NextResponse.json({ status: "none" });
     return NextResponse.json({

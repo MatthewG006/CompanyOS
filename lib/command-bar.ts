@@ -17,12 +17,18 @@ export type CommandProject = {
 export type CommandAgent = {
   id: string;
   name: string;
+  role?: string | null;
 };
 
 export type TaskDraft = {
   title: string;
   project: CommandProject | null;
   agent: CommandAgent | null;
+  /** The "for <X>:" assignee the command named when X matches no agent
+   * name or role. Such a draft must NOT be created as-is: an unassigned
+   * task never runs (the 2026-12-01 "sales manager" orphans). The route
+   * sends these to the planner, or explains the problem. */
+  unmatchedAssignee?: string | null;
 };
 
 const EXPLICIT_TASK_PREFIX = /^(create task|add task|new task|task:)/i;
@@ -135,30 +141,54 @@ export function findWebsiteAgent(agents: CommandAgent[]): CommandAgent | null {
   );
 }
 
+/**
+ * Resolve an assignee the owner named to an agent: by exact agent name
+ * first, then by exact role — both case-insensitive. Owners address
+ * agents by their job titles ("sales manager", "software engineer"),
+ * and the agent NAMED "Sales" carries the role "Sales Manager", so a
+ * name-only match silently missed it and produced orphan tasks with
+ * no assignee that never ran (diagnosed live 2026-12-01).
+ */
+export function findAgentByNameOrRole(text: string, agents: CommandAgent[]): CommandAgent | null {
+  const needle = text.trim().toLowerCase();
+  if (!needle) return null;
+  return (
+    agents.find((agent) => agent.name.toLowerCase() === needle) ??
+    agents.find((agent) => agent.role?.trim().toLowerCase() === needle) ??
+    null
+  );
+}
+
 function buildDraft(title: string, projects: CommandProject[], agents: CommandAgent[]): TaskDraft {
   let raw = title.trim();
   let agent: CommandAgent | null = null;
+  let unmatchedAssignee: string | null = null;
 
   // "for <Agent>: <title>" / "to <Agent>: <title>" explicit assignment.
   const agentMatch = raw.match(/^(?:for|to)\s+([a-zA-Z0-9\s]+?)\s*[:-]\s*(.*)$/i);
   if (agentMatch) {
-    const found = agents.find((a) => a.name.toLowerCase() === agentMatch[1].trim().toLowerCase());
+    const found = findAgentByNameOrRole(agentMatch[1], agents);
     if (found) {
       agent = found;
       raw = agentMatch[2].trim();
+    } else {
+      // The owner named an assignee we cannot resolve. Flag it instead
+      // of quietly keeping the text and creating an unassigned task:
+      // the route routes these to the planner or explains the problem.
+      unmatchedAssignee = agentMatch[1].trim();
     }
   }
 
   const project = matchProject(raw, projects);
 
-  if (!agent) {
+  if (!agent && !unmatchedAssignee) {
     const lower = raw.toLowerCase();
     if (lower.includes("design") || lower.includes("page") || hasWebsiteTopic(lower)) {
       agent = findWebsiteAgent(agents);
     }
   }
 
-  return { title: raw, project, agent };
+  return { title: raw, project, agent, unmatchedAssignee };
 }
 
 /**
@@ -185,18 +215,36 @@ export function isExplicitTaskCommand(command: string): boolean {
  * "please" after the prefix is stripped too); it may be empty, which the
  * route turns into its task-create-help response.
  */
+/** An explicit task command with its prefix (and a leading "please") stripped. */
+function stripExplicitPrefix(command: string): string {
+  return command
+    .trim()
+    .replace(/^(create task|add task|new task|task)\s*[:-]?\s*/i, "")
+    .replace(/^please\s*[:-]?\s*/i, "")
+    .trim();
+}
+
 export function buildExplicitTaskDraft(
   command: string,
   projects: CommandProject[],
   agents: CommandAgent[],
 ): TaskDraft | null {
   if (!isExplicitTaskCommand(command)) return null;
-  const raw = command
-    .trim()
-    .replace(/^(create task|add task|new task|task)\s*[:-]?\s*/i, "")
-    .replace(/^please\s*[:-]?\s*/i, "")
-    .trim();
-  return buildDraft(raw, projects, agents);
+  return buildDraft(stripExplicitPrefix(command), projects, agents);
+}
+
+/**
+ * The assignee an explicit task command names ("Create task for X: …")
+ * when X resolves to no agent name or role — otherwise null. The
+ * planner uses this to claim such commands for expansion instead of
+ * letting them become unassigned orphan tasks.
+ */
+export function unmatchedExplicitAssignee(command: string, agents: CommandAgent[]): string | null {
+  if (!isExplicitTaskCommand(command)) return null;
+  const agentMatch = stripExplicitPrefix(command).match(/^(?:for|to)\s+([a-zA-Z0-9\s]+?)\s*[:-]\s*/i);
+  if (!agentMatch) return null;
+  const named = agentMatch[1].trim();
+  return findAgentByNameOrRole(named, agents) ? null : named;
 }
 
 /**
