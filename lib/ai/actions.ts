@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 import { getAgentTool } from "@/lib/ai/tool-registry";
+import { recordDroppedProposals } from "@/lib/ai/proposal-drops";
 
 type ProposedAction = { type?: unknown; title?: unknown; priority?: unknown; reason?: unknown; status?: unknown; assignee_agent_id?: unknown };
 
@@ -25,7 +26,18 @@ export async function recordAgentProposals(client: PoolClient, runId: string, re
      WHERE r.id=$1`, [runId],
   );
   const run = runResult.rows[0];
-  if (!run?.agent_id || !run.project_id || !Array.isArray(run.allowed_actions)) return 0;
+  if (!run?.agent_id || !run.project_id || !Array.isArray(run.allowed_actions)) {
+    // The run DID propose actions but they cannot become approvals
+    // (most often: the task has no project). Never drop them silently
+    // — surface them on the owner's attention queue with the reason,
+    // then keep this function's return contract.
+    try {
+      await recordDroppedProposals(client, runId, run, proposals);
+    } catch {
+      // The attention write must never break run completion.
+    }
+    return 0;
+  }
 
   let recorded = 0;
   for (const [index, proposal] of proposals.entries()) {

@@ -42,6 +42,7 @@ import {
   isInferredWebsiteTaskCommand,
   isQuestionFormCommand,
   matchProject,
+  unmatchedExplicitAssignee,
   type CommandAgent,
   type CommandProject,
 } from "./command-bar.ts";
@@ -132,7 +133,16 @@ export function isPlannerEligible(command: string, projects: PlannerProject[], a
   const trimmed = command.trim();
   if (!trimmed) return false;
   if (isInferredWebsiteTaskCommand(trimmed)) return true;
-  if (isExplicitTaskCommand(trimmed)) return hasWebsiteTopic(trimmed);
+  if (isExplicitTaskCommand(trimmed)) {
+    // An explicit command naming an assignee that resolves to no agent
+    // name or role ("Create task for sales manager: …" before roles
+    // were matched) must not fall through to immediate creation — it
+    // would become an unassigned orphan task. The planner expands it
+    // instead; if planning is unavailable the route explains why no
+    // task was created.
+    if (unmatchedExplicitAssignee(trimmed, agents)) return true;
+    return hasWebsiteTopic(trimmed);
+  }
   if (isQuestionFormCommand(trimmed)) return false;
   if (/\btask\b/i.test(trimmed)) return true;
   if (hasWebsiteTopic(trimmed)) return true;

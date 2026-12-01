@@ -16,6 +16,7 @@ import {
   plannerConfigured,
   recordPlanningPlan,
   startPlannerJob,
+  sweepPlanningPlans,
 } from "@/lib/integrations/planner";
 import { buildPlannerPayload, isPlannerEligible, planDecisionForPhrase } from "@/lib/planner";
 
@@ -52,6 +53,16 @@ export async function POST(request: Request) {
       if (!draft?.title) {
         message = "Please describe the task you want to create (e.g., 'Update Sky Mountain Graphics landing page with contact form').";
         route = "task-create-help";
+        return;
+      }
+      if (draft.unmatchedAssignee) {
+        // The command named an assignee that matches no agent name or
+        // role. Creating the task anyway would orphan it — unassigned
+        // tasks never run — so create nothing and say exactly why.
+        // (Planner-eligible commands normally detour before this; this
+        // is the fallback when planning is unavailable.)
+        message = `I couldn't match "${draft.unmatchedAssignee}" to an agent or one of their roles, so no task was created — an unassigned task would never run. Name an agent (e.g., "Create task for Sales: …"), or describe the work in plain English and I'll expand it into a plan for your approval.`;
+        route = "task-create-unmatched-agent";
         return;
       }
       const inserted = await query<{ id: string }>(
@@ -107,6 +118,21 @@ export async function POST(request: Request) {
         return false;
       }
     };
+
+    // Server-side planner completion: finalize any stranded
+    // "planning" rows whose jobs finished after their browser poll
+    // gave up, BEFORE routing — so a decision phrase in this very
+    // command can act on the plan it completes. Best-effort: a sweep
+    // failure must never break the command.
+    if (data.source === "database" && plannerConfigured()) {
+      try {
+        await transaction(async (client) => {
+          await sweepPlanningPlans(client, () => buildPlannerContext(data.projects, data.agents));
+        });
+      } catch {
+        // The sweep is opportunistic; routing continues without it.
+      }
+    }
 
     // A pending plan outranks the normal routing when the owner
     // answers it with the explicit decision phrases — the same gate

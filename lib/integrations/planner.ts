@@ -23,7 +23,7 @@ import { query } from "@/lib/db";
 import { queueTaskExecution } from "@/lib/ai/queue-task-run";
 import { ragConfigured } from "@/lib/integrations/rag";
 import { listWordPressPageIndex } from "@/lib/integrations/wordpress";
-import type { PlannerAgent, PlannerContext, PlannerPage, ValidatedPlanTask } from "@/lib/planner";
+import { validatePlan, type PlannerAgent, type PlannerContext, type PlannerPage, type ValidatedPlanTask } from "@/lib/planner";
 
 export { ragConfigured as plannerConfigured };
 
@@ -225,6 +225,71 @@ export async function storeValidatedPlan(
  *  trail shows the attempt and the poll can report it once. */
 export async function markPlanInvalid(client: PoolClient, row: CommandPlanRow): Promise<void> {
   await client.query(`UPDATE command_plans SET status='invalid' WHERE id=$1 AND status='planning'`, [row.id]);
+}
+
+// ---------------------------------------------------------------------------
+// Server-side planner completion (the sweep).
+//
+// A plan used to be finalized only when the browser panel's poll of
+// GET /api/command/plan?jobId=… happened to observe the finished job.
+// The panel stops polling before slow Llama generations complete, so
+// finished plans expired from the service's in-memory job store
+// (~15 min) with their rows stranded in "planning" and the owner told
+// "did not answer" — diagnosed live 2026-12-01, when a Sales plan had
+// to be recovered by hand. The sweep finalizes stranded rows from the
+// server side: it runs on the plan pickup path and on every command,
+// so the next interaction completes any plan whose job is done. The
+// validation context is loaded lazily — only when a job actually
+// finished — so a sweep with nothing to finalize costs one SELECT.
+// ---------------------------------------------------------------------------
+
+/** Rows finalized per sweep: enough to drain a backlog over a few
+ * interactions without ever making one request wait on many jobs. */
+const PLANNING_SWEEP_LIMIT = 3;
+
+export async function sweepPlanningPlans(
+  client: PoolClient,
+  loadContext: () => Promise<PlannerContext>,
+  fetchJob: (jobId: string) => Promise<PlannerJobStatus> = getPlannerJob,
+): Promise<number> {
+  const result = await client.query<CommandPlanDbRow>(
+    `SELECT ${PLAN_COLUMNS} FROM command_plans WHERE status='planning' AND job_id IS NOT NULL ORDER BY created_at ASC LIMIT ${PLANNING_SWEEP_LIMIT}`,
+  );
+  let context: PlannerContext | null = null;
+  let finalized = 0;
+  for (const dbRow of result.rows) {
+    const row = asPlanRow(dbRow);
+    if (!row.job_id) continue;
+    let job: PlannerJobStatus;
+    try {
+      job = await fetchJob(row.job_id);
+    } catch {
+      // The service being unreachable strands nothing new: the row
+      // stays "planning" for the next sweep.
+      continue;
+    }
+    if (job.status === "queued" || job.status === "running") continue;
+    if (job.status === "error") {
+      // Includes jobs that expired from the service's store: the plan
+      // can never complete, so close the row out instead of stranding
+      // it in "planning" forever.
+      await markPlanInvalid(client, row);
+      finalized += 1;
+      continue;
+    }
+    if (job.status === "done") {
+      context ??= await loadContext();
+      const validation = validatePlan(job.plan, context, row.command);
+      if (!validation.ok) {
+        await markPlanInvalid(client, row);
+        finalized += 1;
+        continue;
+      }
+      await storeValidatedPlan(client, row, validation.tasks);
+      finalized += 1;
+    }
+  }
+  return finalized;
 }
 
 export type PlanDecisionOutcome = {

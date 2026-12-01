@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 import { buildTaskPrompt, type AgentMemory } from "@/lib/ai/router";
+import { loadProjectBrandKit } from "@/lib/ai/brand-kit-context";
 import { loadWordPressRunContext } from "@/lib/ai/wordpress-context";
 
 /**
@@ -72,6 +73,12 @@ export async function queueTaskExecution(
     const wordpress = await loadWordPressRunContext(args.title);
     if (wordpress) memory = { wordpress };
   }
+  // Every queued run also carries the task's project brand kit — the
+  // business's services, service area and identity — so agents work
+  // from the company's own facts instead of reporting them missing
+  // and asking the owner. The loader never fails the queue.
+  const brandKit = await loadProjectBrandKit(client, args.projectId);
+  if (brandKit) memory = { ...memory, brand_kit: brandKit };
   const prompt = buildTaskPrompt(
     {
       title: args.title,

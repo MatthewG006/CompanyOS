@@ -76,6 +76,21 @@ test("eligibility: questions, info requests and signal-free text are not", () =>
   assert.equal(isPlannerEligible("", PROJECTS, AGENTS), false);
 });
 
+test("eligibility: an explicit command naming an unresolvable assignee goes to the planner", () => {
+  // 2026-12-01: "Create task for sales manager: …" matched no agent
+  // (the agent is NAMED Sales) and became orphan tasks. With no name
+  // or role match, the planner — not immediate creation — must claim
+  // the command, even with no website topic in it.
+  const titledAgents = [
+    { id: "agent-engineer", name: "Engineer", role: "Software Engineer", playbook: null },
+    { id: "agent-sales", name: "Sales", role: "Sales Manager", playbook: null },
+  ];
+  assert.equal(isPlannerEligible("Create task for wizard: Build a prospecting workflow", PROJECTS, titledAgents), true);
+  // A resolvable assignee (by name OR by role) keeps immediate creation.
+  assert.equal(isPlannerEligible("Create task for Sales: Build a prospecting workflow", PROJECTS, titledAgents), false);
+  assert.equal(isPlannerEligible("Create task for sales manager: Build a prospecting workflow", PROJECTS, titledAgents), false);
+});
+
 test("payload: the planner receives the command, playbooks, projects and the page index", () => {
   const payload = buildPlannerPayload(ACCEPTANCE_COMMAND, CONTEXT) as {
     command: string;

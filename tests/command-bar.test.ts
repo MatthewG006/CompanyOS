@@ -3,9 +3,11 @@ import { test } from "node:test";
 import {
   buildExplicitTaskDraft,
   buildInferredTaskDraft,
+  findAgentByNameOrRole,
   isExplicitTaskCommand,
   isInferredWebsiteTaskCommand,
   matchProject,
+  unmatchedExplicitAssignee,
   type CommandAgent,
   type CommandProject,
 } from "../lib/command-bar.ts";
@@ -121,4 +123,74 @@ test("explicit draft with an empty title is preserved for the route's help respo
   const draft = buildExplicitTaskDraft("Create task:", projects, agents);
   assert.ok(draft);
   assert.equal(draft.title, "");
+});
+
+// Agents as the owner addresses them: by job title as often as by name.
+// The agent NAMED "Sales" carries the role "Sales Manager" — the exact
+// pairing behind the 2026-12-01 orphan tasks.
+const titledAgents: CommandAgent[] = [
+  { id: "a-engineer", name: "Engineer", role: "Software Engineer" },
+  { id: "a-sales", name: "Sales", role: "Sales Manager" },
+  { id: "a-marketing", name: "Marketing", role: "Marketing Manager" },
+];
+
+test("an assignee named by role resolves to the agent carrying that role", () => {
+  // The live incident: "Create task for sales manager: …" matched no
+  // agent and created orphan tasks that never ran.
+  const draft = buildExplicitTaskDraft(
+    "Create task for sales manager: Build local-business prospecting workflow",
+    projects,
+    titledAgents,
+  );
+  assert.ok(draft);
+  assert.equal(draft.agent?.name, "Sales");
+  assert.equal(draft.title, "Build local-business prospecting workflow");
+  assert.equal(draft.unmatchedAssignee, null);
+});
+
+test("role matching is case-insensitive and name matching still wins first", () => {
+  assert.equal(findAgentByNameOrRole("SALES MANAGER", titledAgents)?.name, "Sales");
+  assert.equal(findAgentByNameOrRole("software engineer", titledAgents)?.name, "Engineer");
+  assert.equal(findAgentByNameOrRole("Sales", titledAgents)?.name, "Sales");
+  assert.equal(findAgentByNameOrRole("nobody", titledAgents), null);
+});
+
+test("an assignee matching no name or role is flagged, never silently unassigned", () => {
+  const draft = buildExplicitTaskDraft("Create task for wizard: Do magic", projects, titledAgents);
+  assert.ok(draft);
+  assert.equal(draft.agent, null);
+  assert.equal(draft.unmatchedAssignee, "wizard");
+  assert.equal(unmatchedExplicitAssignee("Create task for wizard: Do magic", titledAgents), "wizard");
+  assert.equal(unmatchedExplicitAssignee("Create task for Sales: Do outreach", titledAgents), null);
+  assert.equal(unmatchedExplicitAssignee("Create task for sales manager: Do outreach", titledAgents), null);
+  assert.equal(unmatchedExplicitAssignee("Create task: Do outreach", titledAgents), null);
+});
+
+test("an unmatched assignee suppresses the website auto-assignment too", () => {
+  // The draft must not quietly become an Engineer task either: the
+  // owner's named assignee could not be resolved, so nothing about
+  // this draft is safe to create as-is.
+  const draft = buildExplicitTaskDraft("Create task for wizard: Update the landing page", projects, titledAgents);
+  assert.ok(draft);
+  assert.equal(draft.agent, null);
+  assert.equal(draft.unmatchedAssignee, "wizard");
+});
+
+test("an explicit command naming a business attaches that project", () => {
+  const draft = buildExplicitTaskDraft(
+    "Create task for Sales: Build local-business prospecting workflow for Sky Mountain Graphics",
+    projects,
+    titledAgents,
+  );
+  assert.ok(draft);
+  assert.equal(draft.agent?.name, "Sales");
+  assert.equal(draft.project?.name, "Sky Mountain Graphics");
+  assert.equal(draft.title, "Build local-business prospecting workflow for Sky Mountain Graphics");
+});
+
+test("project resolution in the explicit path also matches slug words and the distinctive name word", () => {
+  const bySlug = buildExplicitTaskDraft("Create task: Back up the sky mountain cloud instance", projects, titledAgents);
+  assert.equal(bySlug?.project?.name, "Sky Mountain Cloud");
+  const byDistinctive = buildExplicitTaskDraft("Create task: Photograph new plants for the Plants catalog", projects, titledAgents);
+  assert.equal(byDistinctive?.project?.name, "Plenty of Plants");
 });
