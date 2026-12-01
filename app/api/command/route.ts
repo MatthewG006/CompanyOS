@@ -9,6 +9,15 @@ import {
   isInferredWebsiteTaskCommand,
   type TaskDraft,
 } from "@/lib/command-bar";
+import {
+  buildPlannerContext,
+  decidePlan,
+  latestPendingPlan,
+  plannerConfigured,
+  recordPlanningPlan,
+  startPlannerJob,
+} from "@/lib/integrations/planner";
+import { buildPlannerPayload, isPlannerEligible, planDecisionForPhrase } from "@/lib/planner";
 
 export const dynamic = "force-dynamic";
 
@@ -70,15 +79,73 @@ export async function POST(request: Request) {
       route = "task-create";
     };
 
+    // The planner (lib/planner.ts): for eligible commands, start a
+    // planning job on the knowledge service instead of acting on the
+    // bare words. The job's validated plan comes back through
+    // /api/command/plan and creates NOTHING until the owner approves
+    // it. Any failure — planner unconfigured, service down, context
+    // unavailable — returns false and the caller falls back to the
+    // exact rule-based behaviour below, so planning can only ever
+    // improve a command, never break one.
+    let planJobId: string | null = null;
+    const tryStartPlan = async (): Promise<boolean> => {
+      if (planJobId) return true;
+      if (!isPlannerEligible(command, data.projects, data.agents)) return false;
+      if (!plannerConfigured() || data.source !== "database") return false;
+      try {
+        const context = await buildPlannerContext(data.projects, data.agents);
+        const jobId = await startPlannerJob(buildPlannerPayload(command, context));
+        await transaction(async (client) => {
+          await recordPlanningPlan(client, command, jobId);
+        });
+        planJobId = jobId;
+        message =
+          "I'm expanding that into a fully specified plan — one moment. Review it in the assistant panel: nothing is created until you approve the plan.";
+        route = "plan";
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    // A pending plan outranks the normal routing when the owner
+    // answers it with the explicit decision phrases — the same gate
+    // the voice assistant applies in its panel ("yes, approve it" /
+    // "yes, reject it"; a bare "yes" never decides). With no plan
+    // waiting, the phrases fall through to the branches below.
+    const phraseDecision = planDecisionForPhrase(command);
+    if (phraseDecision && data.source === "database") {
+      const outcome = await transaction(async (client) => {
+        const pending = await latestPendingPlan(client);
+        return pending ? decidePlan(client, pending.id, phraseDecision) : null;
+      });
+      if (outcome && !outcome.alreadyDecided) {
+        message =
+          phraseDecision === "approved"
+            ? `Plan approved — created ${outcome.taskIds.length} task(s) in order: ${outcome.tasks.map((task) => `"${task.title}"`).join("; ")}. They are queued for the worker.`
+            : "Plan rejected — nothing was created.";
+        route = phraseDecision === "approved" ? "plan-approved" : "plan-rejected";
+        await logCommand(command, route, "completed", message);
+        return NextResponse.json({ message, route, source: data.source, generated_at: new Date().toISOString() });
+      }
+    }
+
     // Decision order matters (see lib/command-bar.ts):
+    // 0. A plan decision phrase with a plan waiting (handled above).
     // 1. Explicit task commands first, so a "create task" command that merely
     //    mentions a project, agent, or finance topic still creates the task.
+    //    Explicit website tasks detour through the planner for expansion.
     // 2. The info branches below, unchanged.
     // 3. Inferred website tasks: imperative commands about the website that
-    //    are not questions or info requests.
-    // 4. The help fallback.
+    //    are not questions or info requests — also planner-expanded.
+    // 4. The help fallback, with one last planner attempt for unmatched
+    //    commands that still look like work.
     if (isExplicitTaskCommand(command)) {
-      await createTask(buildExplicitTaskDraft(command, data.projects, data.agents));
+      // Explicit website tasks go through the planner for expansion;
+      // every other explicit task keeps today's immediate creation.
+      if (!(await tryStartPlan())) {
+        await createTask(buildExplicitTaskDraft(command, data.projects, data.agents));
+      }
     } else if (lower.includes("attention") || lower.includes("needs my attention")) {
       const warnings = data.events.filter((e) => e.severity !== "info").length;
       const unhealthy = data.system_checks.filter((check) => !["healthy", "active"].includes(check.status)).length;
@@ -118,13 +185,24 @@ export async function POST(request: Request) {
       message = `Integration registry: ${data.integrations.map((item) => `${item.name}=${item.status}`).join(" · ")}.`;
       route = "integrations";
     } else if (isInferredWebsiteTaskCommand(command)) {
-      await createTask(buildInferredTaskDraft(command, data.projects, data.agents));
-    } else {
+      if (!(await tryStartPlan())) {
+        await createTask(buildInferredTaskDraft(command, data.projects, data.agents));
+      }
+    } else if (!(await tryStartPlan())) {
+      // Nothing matched and the command does not look like work the
+      // planner could expand (or the planner is unavailable): the
+      // help fallback, unchanged.
       message = "Try: Show me everything that needs my attention · List projects · Show AI workforce · Check system health · Show finance · Create task: <title> · Create task for Engineer: <title> · Show integrations.";
     }
 
     await logCommand(command, route, "completed", message);
-    return NextResponse.json({ message, route, source: data.source, generated_at: new Date().toISOString() });
+    return NextResponse.json({
+      message,
+      route,
+      source: data.source,
+      generated_at: new Date().toISOString(),
+      ...(planJobId ? { jobId: planJobId } : {}),
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Invalid command request.";
     return NextResponse.json({ message }, { status: 400 });

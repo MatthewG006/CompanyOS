@@ -669,3 +669,26 @@ SELECT p.id, a.id,
 FROM projects p, agents a
 WHERE p.slug='sky-mountain-graphics' AND LOWER(a.name)='engineer'
   AND NOT EXISTS (SELECT 1 FROM task_schedules s WHERE s.agent_id=a.id AND s.project_id=p.id AND s.title='Weekly Sky Mountain Graphics WordPress health check');
+
+-- Command planner (planner pack). A plain-English owner command that
+-- the rule-based router would act on bare — or not understand at all —
+-- can instead be expanded by the planner (Llama on the knowledge
+-- service) into a plan of fully specified tasks. The plan is stored
+-- here and creates NOTHING until the owner approves it with the
+-- explicit decision phrases; approving creates the tasks in order
+-- through the CommandBar's creation path. Lifecycle: planning (job
+-- running) -> pending (validated plan awaiting the owner) -> approved
+-- / rejected, with superseded (replaced by a newer plan) and invalid
+-- (model output failed validation) as audit-only end states.
+CREATE TABLE IF NOT EXISTS command_plans (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  command TEXT NOT NULL,
+  job_id TEXT,
+  plan JSONB,
+  status TEXT NOT NULL DEFAULT 'planning' CHECK (status IN ('planning','pending','approved','rejected','superseded','invalid')),
+  created_task_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  decided_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_command_plans_pending ON command_plans(status,created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_command_plans_job ON command_plans(job_id);

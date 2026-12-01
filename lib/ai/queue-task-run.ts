@@ -36,8 +36,12 @@ export async function queueTaskExecution(
     title: string;
     priority: "low" | "normal" | "high" | "critical";
     source: string;
-    /** Standing detail from a schedule row, appended to the built prompt. */
+    /** Extra brief appended to the built prompt (a schedule's standing
+     * instructions, or a planner's expanded task instructions). */
     instructions?: string | null;
+    /** Heading printed above `instructions` in the prompt. Defaults to
+     * the schedule wording, which existing runs and tests rely on. */
+    instructionsHeading?: string;
     inputExtras?: Record<string, unknown>;
   },
 ): Promise<{ provider: string; status: string } | null> {
@@ -85,8 +89,9 @@ export async function queueTaskExecution(
     memory,
   );
   const instructions = args.instructions?.trim();
+  const instructionsHeading = args.instructionsHeading ?? "Standing instructions for this scheduled task (from the schedule that created it):";
   const fullPrompt = instructions
-    ? `${prompt}\n\nStanding instructions for this scheduled task (from the schedule that created it):\n${instructions.slice(0, 3000)}`
+    ? `${prompt}\n\n${instructionsHeading}\n${instructions.slice(0, 3000)}`
     : prompt;
   const input = isManual
     ? {
