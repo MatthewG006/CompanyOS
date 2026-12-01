@@ -72,7 +72,7 @@ function firstWord(command: string): string {
   return command.trim().toLowerCase().match(/^[a-z]+/)?.[0] ?? "";
 }
 
-function hasWebsiteTopic(text: string): boolean {
+export function hasWebsiteTopic(text: string): boolean {
   const lower = text.toLowerCase();
   return WEBSITE_TOPICS.some((topic) => lower.includes(topic));
 }
@@ -159,6 +159,18 @@ function buildDraft(title: string, projects: CommandProject[], agents: CommandAg
   }
 
   return { title: raw, project, agent };
+}
+
+/**
+ * Question / info-request form: the command opens with an info word
+ * ("how", "what", "show", "please", …), so it asks about the business
+ * rather than requesting work. A trailing "?" is deliberately NOT a
+ * signal here — page names can end with one ("Tired of AI?"), and the
+ * planner (lib/planner.ts) relies on this to leave questions to the
+ * info branches and the Ask fallback.
+ */
+export function isQuestionFormCommand(command: string): boolean {
+  return INFO_STARTERS.has(firstWord(command));
 }
 
 /** Explicit task commands: "create task …", "add task …", "new task …", "task: …", "task …". */

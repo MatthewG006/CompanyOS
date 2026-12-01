@@ -23,16 +23,30 @@ type ApprovalItem = {
   action_type?: string | null;
 };
 
+type PlanTaskItem = {
+  agentName: string;
+  projectName: string | null;
+  title: string;
+  instructions: string;
+  pageId?: number | null;
+};
+
 type ChatMessage = {
   role: "user" | "assistant";
   text: string;
   sources?: string[];
   approvals?: ApprovalItem[];
+  plan?: PlanTaskItem[];
 };
 
 type PendingConfirmation = {
   approval: ApprovalItem;
   decision: "approved" | "rejected";
+};
+
+type PendingPlanConfirmation = {
+  planId: string;
+  count: number;
 };
 
 /**
@@ -47,6 +61,13 @@ type PendingConfirmation = {
  *  - Approvals are read from GET /api/approvals and decided through the
  *    same endpoint the Approvals UI uses — behind the strict spoken
  *    confirmation gate described at APPROVE_CONFIRMATIONS below.
+ *  - Task-like commands may come back as route "plan" with a planning
+ *    job id: the router expanded the owner's words into a plan of
+ *    fully specified tasks. The plan is polled from
+ *    GET /api/command/plan, presented here, and creates NOTHING until
+ *    the owner confirms with the same explicit phrases ("yes,
+ *    approve it" / "yes, reject it") — decided via
+ *    POST /api/command/plan.
  * Voice input uses the browser SpeechRecognition API and replies are
  * spoken with speechSynthesis; both degrade gracefully — no mic API means
  * no mic button, and the panel still works as a plain text chat.
@@ -77,6 +98,39 @@ async function pollForAnswer(jobId: string): Promise<{ answer: string; citations
     }
   }
   throw new Error("Still thinking — the service is unusually slow right now. Try again in a moment.");
+}
+
+// Plans run on the same background-job pattern: /api/command starts a
+// planning job and returns its id, and GET /api/command/plan polls it.
+// A "done" poll carries the validated plan (already stored server-side
+// as pending); "invalid" means the planner's output failed validation
+// and the caller falls back to the Ask flow, as if the planner did
+// not exist. Nothing about a plan creates tasks — that takes the
+// owner's explicit confirmation, below.
+async function pollForPlan(jobId: string): Promise<{ planId: string; plan: PlanTaskItem[]; message: string } | null> {
+  const deadline = Date.now() + POLL_DEADLINE_MS;
+  while (Date.now() < deadline) {
+    await sleep(POLL_INTERVAL_MS);
+    const result = await fetch(`/api/command/plan?jobId=${encodeURIComponent(jobId)}`);
+    const data = await result.json();
+    if (!result.ok) {
+      throw new Error(data.error ?? "The planner is not available right now.");
+    }
+    if (data.status === "done") {
+      return {
+        planId: String(data.planId ?? ""),
+        plan: Array.isArray(data.plan) ? data.plan : [],
+        message: typeof data.message === "string" ? data.message : "",
+      };
+    }
+    if (data.status === "invalid" || data.status === "decided") return null;
+  }
+  throw new Error("Still planning — the service is unusually slow right now. Try again in a moment.");
+}
+
+function isPlanReviewRequest(text: string): boolean {
+  const normalized = normalizePhrase(text);
+  return normalized === "review the plan" || normalized === "review my plan" || normalized === "show the plan" || normalized === "show my plan";
 }
 
 // ---------------------------------------------------------------------------
@@ -200,6 +254,8 @@ export function VoiceAssistant() {
   const [micSupported, setMicSupported] = useState(false);
   const [voiceOn, setVoiceOn] = useState(true);
   const [confirmation, setConfirmation] = useState<PendingConfirmation | null>(null);
+  const [planConfirmation, setPlanConfirmation] = useState<PendingPlanConfirmation | null>(null);
+  const presentedPlanIdsRef = useRef<Set<string>>(new Set());
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -234,6 +290,26 @@ export function VoiceAssistant() {
       if ("speechSynthesis" in window) window.speechSynthesis.cancel();
     };
   }, []);
+
+  // When the panel opens, pick up a plan that is already waiting for
+  // the owner's decision (e.g. one started from a typed command) and
+  // present it once per plan.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the pickup runs once per panel open; the helpers it calls are stable component closures and re-running on their identity would re-present the plan.
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void (async () => {
+      const pending = await fetchPendingPlan().catch(() => null);
+      if (cancelled || !pending || !pending.planId) return;
+      if (presentedPlanIdsRef.current.has(pending.planId)) return;
+      presentedPlanIdsRef.current.add(pending.planId);
+      setPlanConfirmation({ planId: pending.planId, count: pending.plan.length });
+      appendMessage({ role: "assistant", text: pending.message, plan: pending.plan });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open ]);
 
   function speak(text: string) {
     if (!voiceOn || !("speechSynthesis" in window)) return;
@@ -326,7 +402,64 @@ export function VoiceAssistant() {
     };
   }
 
+  // The plan waiting for a decision, if any — the same pending plan
+  // the server holds, so a plan started anywhere (including a typed
+  // command) can be reviewed and decided here.
+  async function fetchPendingPlan(): Promise<{ planId: string; plan: PlanTaskItem[]; message: string } | null> {
+    const response = await fetch("/api/command/plan?latest=1", { headers: authHeaders(), cache: "no-store" });
+    if (!response.ok) return null;
+    const data = await response.json();
+    if (data.status !== "pending_plan") return null;
+    return {
+      planId: String(data.planId ?? ""),
+      plan: Array.isArray(data.plan) ? data.plan : [],
+      message: typeof data.message === "string" ? data.message : "",
+    };
+  }
+
+  function armPlan(planId: string, plan: PlanTaskItem[], message: string): ChatMessage {
+    presentedPlanIdsRef.current.add(planId);
+    setPlanConfirmation({ planId, count: plan.length });
+    return { role: "assistant", text: message, plan };
+  }
+
+  // The owner's reply to a presented plan. An exact approval phrase
+  // creates the tasks through the server-side decision; an exact
+  // rejection phrase discards the plan; anything else just cancels
+  // the arming — the plan stays pending and can be reviewed again.
+  async function handlePlanConfirmationReply(text: string): Promise<ChatMessage> {
+    const armed = planConfirmation as PendingPlanConfirmation;
+    setPlanConfirmation(null);
+    const phrase = normalizePhrase(text);
+    const decision = APPROVE_CONFIRMATIONS.has(phrase) ? "approved" : REJECT_CONFIRMATIONS.has(phrase) ? "rejected" : null;
+    if (!decision) {
+      return {
+        role: "assistant",
+        text: `Cancelled — nothing was created. The plan of ${armed.count} task${armed.count === 1 ? "" : "s"} is still waiting; say "review the plan" to see it again. Creating its tasks always needs the explicit phrase, like "yes, approve it", after I show the plan.`,
+      };
+    }
+    const response = await fetch("/api/command/plan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders() },
+      body: JSON.stringify({ planId: armed.planId, decision }),
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      throw new Error(data.error ?? "Unable to record that decision.");
+    }
+    return { role: "assistant", text: typeof data.message === "string" ? data.message : "Decision recorded." };
+  }
+
   async function routeMessage(text: string): Promise<ChatMessage> {
+    // An armed plan confirmation consumes the reply before any other
+    // routing — the plan gate sits one level below the approval gate,
+    // with the same phrase rules.
+    if (planConfirmation) return handlePlanConfirmationReply(text);
+    if (isPlanReviewRequest(text)) {
+      const pending = await fetchPendingPlan();
+      if (pending) return armPlan(pending.planId, pending.plan, pending.message);
+      return { role: "assistant", text: "No plan is waiting for your decision right now." };
+    }
     // Approvals have their own read path, ahead of the command router.
     if (isApprovalListRequest(text)) return listApprovalsReply();
     const decision = decisionIntent(text);
@@ -343,7 +476,15 @@ export function VoiceAssistant() {
         body: JSON.stringify({ command: text }),
       });
       const data = await result.json();
-      if (result.ok && data.route !== "help" && typeof data.message === "string") {
+      if (result.ok && data.route === "plan" && typeof data.jobId === "string") {
+        // The command router started a planning job instead of acting
+        // on the bare words: poll for the validated plan and present
+        // it for the owner's decision. An invalid plan (the planner's
+        // output failed validation) falls through to the knowledge
+        // service below, exactly like an ununderstood command.
+        const planned = await pollForPlan(data.jobId);
+        if (planned) return armPlan(planned.planId, planned.plan, planned.message);
+      } else if (result.ok && data.route !== "help" && typeof data.message === "string") {
         return { role: "assistant", text: data.message };
       }
     } catch {
@@ -488,6 +629,24 @@ export function VoiceAssistant() {
                     ))}
                   </div>
                 ) : null}
+                {message.plan?.length ? (
+                  <div className="voice-approval-list">
+                    {message.plan.map((task, index) => (
+                      <div className="voice-approval-item" key={`${task.agentName}-${task.title}`}>
+                        <strong>
+                          {index + 1}. {task.title}
+                        </strong>
+                        <div className="voice-approval-meta">
+                          {task.agentName}
+                          {task.projectName ? ` · ${task.projectName}` : ""}
+                        </div>
+                        <div className="voice-approval-meta">
+                          {task.instructions.length > 300 ? `${task.instructions.slice(0, 300)}…` : task.instructions}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
                 {message.sources?.length ? <div className="voice-sources">Sources: {message.sources.join(" · ")}</div> : null}
               </div>
             ))}
@@ -496,6 +655,12 @@ export function VoiceAssistant() {
             <div className="voice-confirm" role="alert">
               Waiting for confirmation: {confirmation.decision === "approved" ? "approve" : "reject"} “{confirmation.approval.action}” (proposed by{" "}
               {confirmation.approval.requested_by}). Say “yes, {confirmation.decision === "approved" ? "approve" : "reject"} it” to confirm — anything else cancels.
+            </div>
+          ) : null}
+          {planConfirmation ? (
+            <div className="voice-confirm" role="alert">
+              Waiting for confirmation: create the {planConfirmation.count} task{planConfirmation.count === 1 ? "" : "s"} in this plan? Say “yes, approve it” to
+              create them, or “yes, reject it” to discard the plan — anything else cancels.
             </div>
           ) : null}
           {busy ? (
