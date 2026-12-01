@@ -72,10 +72,15 @@ test("the long owner lists are searchable", () => {
     "app/sales/SalesPipeline.tsx": "filteredLeads",
     "app/agents/AgentConsole.tsx": "filteredRuns",
   };
+  // The Agents console caps its recent-runs list at the two newest runs,
+  // so its render pattern slices the filtered list before mapping it.
+  const renderPatterns: Record<string, string> = {
+    "app/agents/AgentConsole.tsx": "filteredRuns\\.slice\\(0, 2\\)\\.map\\(",
+  };
   for (const [path, filtered] of Object.entries(lists)) {
     const source = read(path);
     assert.match(source, /<ListSearch /, `${path} must render the shared ListSearch input`);
-    assert.match(source, new RegExp(`${filtered}\\.map\\(`), `${path} must render the filtered list`);
+    assert.match(source, new RegExp(renderPatterns[path] ?? `${filtered}\\.map\\(`), `${path} must render the filtered list`);
     assert.match(source, /match your search/, `${path} must say when a search matches nothing`);
   }
 

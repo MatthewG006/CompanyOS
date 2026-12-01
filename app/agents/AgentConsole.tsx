@@ -284,7 +284,7 @@ export function AgentConsole({ tasks, source }: { tasks: Task[]; source: "databa
       </section>
       {queueMessage ? <p className="inline-message" role="status">{queueMessage}</p> : null}
       <div className="list-head-tools run-search-row"><div className="subsection-title">Recent runs</div><ListSearch value={runQuery} onChange={setRunQuery} placeholder="Search runs…" /></div>
-      {filteredRuns.length ? <div className="run-list">{filteredRuns.map((run) => <article className="run-item" key={run.id}>
+      {filteredRuns.length ? <div className="run-list">{filteredRuns.slice(0, 2).map((run) => <article className="run-item" key={run.id}>
         <div className="run-heading">
           <div>
             <strong>{run.task_title ?? "Deleted task"}</strong>
