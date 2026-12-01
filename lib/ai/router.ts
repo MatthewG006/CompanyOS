@@ -22,6 +22,7 @@ export type AgentTask = {
   agent_role: string | null;
   agent_mission: string | null;
   agent_description: string | null;
+  agent_playbook?: string | null;
   agent_memory_scope?: string[];
   agent_allowed_actions?: string[];
   agent_direct_reports?: Array<{ id: string; name: string; role: string }>;
@@ -176,6 +177,7 @@ export function buildTaskPrompt(task: AgentTask, memory: AgentMemory = {}) {
     task.agent_mission ? `Mission: ${task.agent_mission.slice(0, 1200)}` : "",
     task.agent_mission ? `Mission: ${task.agent_mission.slice(0, 1200)}` : "",
     task.agent_description ? `Role context: ${task.agent_description.slice(0, 1000)}` : "",
+    task.agent_playbook ? `Standing playbook (the owner's standing brief for this role — follow it on every task unless the task itself says otherwise):\n${task.agent_playbook.slice(0, 3000)}` : "",
     `Project: ${task.project_name ?? "Company-wide"}`,
     `Priority: ${task.priority}`,
     `Task: ${task.title.slice(0, 2000)}`,

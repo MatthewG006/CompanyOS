@@ -608,3 +608,64 @@ SELECT 'gmail_attention_to_agent_task_v1', ai.id, ai.project_id, 'existing_at_en
 FROM attention_items ai
 WHERE ai.source='google-gmail' AND ai.attention_type='email_follow_up'
 ON CONFLICT (attention_item_id, workflow_key) DO NOTHING;
+
+-- Agent playbooks + task schedules (scheduler pack). A playbook is the
+-- owner's standing brief for a role: it rides into every task prompt the
+-- agent receives (lib/ai/router.ts buildTaskPrompt), so the agent knows
+-- its standing job without the owner re-typing it into every command.
+-- A schedule is a standing order that turns into a normal task on its
+-- cadence via POST /api/schedules/tick — the task then executes, retries
+-- and proposes approvals exactly like a CommandBar task. Nothing a
+-- schedule creates publishes or acts without owner approval.
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS playbook TEXT;
+
+-- Seed playbooks only where the owner has not written one yet; an owner
+-- edit in the Agents console is never overwritten by a re-migration.
+-- (scripts/seed.mjs mirrors these texts for fresh dev databases.)
+UPDATE agents SET playbook='Keep a rolling two weeks of social posts drafted for each business, written from that project''s brand kit (voice, colors, services, service area) and its content calendar. Creatives show client businesses receiving the design services or the finished collateral — never the studio making the work, and no mountain imagery anywhere except the business''s own logo, small, in a corner or centered at the top. Draft through content-item and image proposals only: nothing publishes without the owner''s approval, and publishing itself happens outside CompanyOS. When the calendar is already covered two weeks out, say so in the run summary instead of proposing duplicates.'
+WHERE LOWER(name)='marketing' AND playbook IS NULL;
+UPDATE agents SET playbook='Standing weekly duty: verify the Sky Mountain Graphics WordPress site is intact. Check the seven key pages (Home, About, Contact, Graphic Design, HOA Websites, Marketing Plan, Tired of AI) are published and complete — full length in line with their known size, H1 and key sections present — that each page''s Betheme SEO title and meta description fields are set, and that the Google Analytics and Meta Pixel snippets each appear exactly once. Report findings in the run summary. Any fix goes through a proposal, and a publish payload must always be the complete page: never propose a partial-page publish, a fragment, or a page built from an excerpt.'
+WHERE LOWER(name)='engineer' AND playbook IS NULL;
+
+CREATE TABLE IF NOT EXISTS task_schedules (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  project_id UUID REFERENCES projects(id) ON DELETE SET NULL,
+  agent_id UUID NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  instructions TEXT,
+  priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('low','normal','high','critical')),
+  days_of_week JSONB NOT NULL DEFAULT '[]'::jsonb,
+  time_of_day TEXT NOT NULL DEFAULT '09:00',
+  timezone TEXT NOT NULL DEFAULT 'America/New_York',
+  enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  last_run_at TIMESTAMPTZ,
+  next_run_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_task_schedules_due ON task_schedules(enabled,next_run_at);
+-- Which schedule created a task, so a tick never duplicates a schedule
+-- whose previous task is still open.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS schedule_id UUID REFERENCES task_schedules(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_tasks_schedule_open ON tasks(schedule_id,status) WHERE schedule_id IS NOT NULL;
+
+-- Seed schedules start with next_run_at NULL: the first tick computes
+-- the first real slot instead of firing immediately at migration time.
+-- (scripts/seed.mjs mirrors these rows for fresh dev databases.)
+INSERT INTO task_schedules (project_id, agent_id, title, instructions, priority, days_of_week, time_of_day, timezone, enabled)
+SELECT p.id, a.id,
+  'Draft Sky Mountain Graphics social posts for the coming week',
+  'Work the Marketing playbook: check the content planner for Sky Mountain Graphics and draft the posts (captions and image prompts, via proposals) needed to keep the next two weeks covered. The owner approves before anything is scheduled or published.',
+  'normal', '[1,3,5]'::jsonb, '09:00', 'America/New_York', TRUE
+FROM projects p, agents a
+WHERE p.slug='sky-mountain-graphics' AND LOWER(a.name)='marketing'
+  AND NOT EXISTS (SELECT 1 FROM task_schedules s WHERE s.agent_id=a.id AND s.project_id=p.id AND s.title='Draft Sky Mountain Graphics social posts for the coming week');
+
+INSERT INTO task_schedules (project_id, agent_id, title, instructions, priority, days_of_week, time_of_day, timezone, enabled)
+SELECT p.id, a.id,
+  'Weekly Sky Mountain Graphics WordPress health check',
+  'Work the Engineer playbook: verify the seven key pages of the Sky Mountain Graphics WordPress site are published and complete, their Betheme SEO title and meta description fields are set, and the Google Analytics and Meta Pixel snippets each appear exactly once. Report findings in the summary; propose any fix only as a complete-page payload.',
+  'normal', '[1]'::jsonb, '08:00', 'America/New_York', TRUE
+FROM projects p, agents a
+WHERE p.slug='sky-mountain-graphics' AND LOWER(a.name)='engineer'
+  AND NOT EXISTS (SELECT 1 FROM task_schedules s WHERE s.agent_id=a.id AND s.project_id=p.id AND s.title='Weekly Sky Mountain Graphics WordPress health check');

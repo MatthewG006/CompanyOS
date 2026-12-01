@@ -89,6 +89,27 @@ for (const [agentName, managerName] of reporting) {
 await client.query(`UPDATE agents manager SET allowed_actions=manager.allowed_actions || '["request_task_delegation"]'::jsonb
   WHERE manager.allowed_actions ? 'request_task_creation' AND EXISTS (SELECT 1 FROM agents child WHERE child.reports_to=manager.id)`);
 
+// Agent playbooks + schedules (scheduler pack) — mirror db/schema.sql,
+// which carries the same texts for production upgrades.
+await client.query(
+  "UPDATE agents SET playbook=$1 WHERE id=$2",
+  ["Keep a rolling two weeks of social posts drafted for each business, written from that project's brand kit (voice, colors, services, service area) and its content calendar. Creatives show client businesses receiving the design services or the finished collateral — never the studio making the work, and no mountain imagery anywhere except the business's own logo, small, in a corner or centered at the top. Draft through content-item and image proposals only: nothing publishes without the owner's approval, and publishing itself happens outside CompanyOS. When the calendar is already covered two weeks out, say so in the run summary instead of proposing duplicates.", agentIds.Marketing]
+);
+await client.query(
+  "UPDATE agents SET playbook=$1 WHERE id=$2",
+  ["Standing weekly duty: verify the Sky Mountain Graphics WordPress site is intact. Check the seven key pages (Home, About, Contact, Graphic Design, HOA Websites, Marketing Plan, Tired of AI) are published and complete — full length in line with their known size, H1 and key sections present — that each page's Betheme SEO title and meta description fields are set, and that the Google Analytics and Meta Pixel snippets each appear exactly once. Report findings in the run summary. Any fix goes through a proposal, and a publish payload must always be the complete page: never propose a partial-page publish, a fragment, or a page built from an excerpt.", agentIds.Engineer]
+);
+const schedules = [
+  [projectIds["sky-mountain-graphics"], agentIds.Marketing, "Draft Sky Mountain Graphics social posts for the coming week", "Work the Marketing playbook: check the content planner for Sky Mountain Graphics and draft the posts (captions and image prompts, via proposals) needed to keep the next two weeks covered. The owner approves before anything is scheduled or published.", "[1,3,5]", "09:00"],
+  [projectIds["sky-mountain-graphics"], agentIds.Engineer, "Weekly Sky Mountain Graphics WordPress health check", "Work the Engineer playbook: verify the seven key pages of the Sky Mountain Graphics WordPress site are published and complete, their Betheme SEO title and meta description fields are set, and the Google Analytics and Meta Pixel snippets each appear exactly once. Report findings in the summary; propose any fix only as a complete-page payload.", "[1]", "08:00"],
+];
+for (const row of schedules) {
+  await client.query(
+    "INSERT INTO task_schedules (project_id,agent_id,title,instructions,days_of_week,time_of_day) VALUES ($1,$2,$3,$4,$5::jsonb,$6)",
+    row
+  );
+}
+
 const tasks = [
   [projectIds["sky-mountain-cloud"], agentIds.DevOps, "Define CompanyOS health-check integration for Nextcloud", "high", "todo"],
   [projectIds["sky-mountain-cloud"], agentIds.Engineer, "Document free vs premium account provisioning", "normal", "todo"],

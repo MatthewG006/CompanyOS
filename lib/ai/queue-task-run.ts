@@ -24,6 +24,7 @@ type AgentRow = {
   provider: string;
   memory_scope: string[];
   allowed_actions: string[];
+  playbook: string | null;
 };
 
 export async function queueTaskExecution(
@@ -35,11 +36,13 @@ export async function queueTaskExecution(
     title: string;
     priority: "low" | "normal" | "high" | "critical";
     source: string;
+    /** Standing detail from a schedule row, appended to the built prompt. */
+    instructions?: string | null;
     inputExtras?: Record<string, unknown>;
   },
 ): Promise<{ provider: string; status: string } | null> {
   const agentResult = await client.query<AgentRow>(
-    "SELECT id,name,role,mission,description,provider,memory_scope,allowed_actions FROM agents WHERE id=$1",
+    "SELECT id,name,role,mission,description,provider,memory_scope,allowed_actions,playbook FROM agents WHERE id=$1",
     [args.agentId],
   );
   const agent = agentResult.rows[0];
@@ -77,17 +80,22 @@ export async function queueTaskExecution(
       agent_description: agent.description,
       agent_memory_scope: agent.memory_scope,
       agent_allowed_actions: agent.allowed_actions,
+      agent_playbook: agent.playbook,
     },
     memory,
   );
+  const instructions = args.instructions?.trim();
+  const fullPrompt = instructions
+    ? `${prompt}\n\nStanding instructions for this scheduled task (from the schedule that created it):\n${instructions.slice(0, 3000)}`
+    : prompt;
   const input = isManual
     ? {
         source: args.source,
         ...args.inputExtras,
-        prompt,
+        prompt: fullPrompt,
         routing: { requested: agent.provider, manual: agent.provider },
       }
-    : { source: args.source, ...args.inputExtras, prompt };
+    : { source: args.source, ...args.inputExtras, prompt: fullPrompt };
 
   await client.query(
     `INSERT INTO agent_runs (agent_id,task_id,provider,model,status,summary,input)

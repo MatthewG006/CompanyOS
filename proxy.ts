@@ -8,6 +8,7 @@ const publicPaths = new Set([
   "/api/integrations/google/callback",
   "/api/events/ingest",
   "/api/leads/intake",
+  "/api/schedules/tick",
 ]);
 const internalAuthHeader = "x-companyos-owner-authenticated";
 
