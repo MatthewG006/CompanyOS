@@ -101,7 +101,8 @@ export async function POST(request: Request) {
     }>(
       `SELECT t.id,t.title,t.priority,t.status,t.project_id,t.capabilities,t.constraints,t.preferred_providers,t.fallback_providers,
          p.name AS project_name,a.id AS agent_id,a.name AS agent_name,a.role AS agent_role,a.mission AS agent_mission,
-         a.description AS agent_description,a.memory_scope AS agent_memory_scope,a.allowed_actions AS agent_allowed_actions,manager.name AS agent_manager_name,
+         a.description AS agent_description,a.memory_scope AS agent_memory_scope,a.allowed_actions AS agent_allowed_actions,
+         a.playbook AS agent_playbook,manager.name AS agent_manager_name,
          COALESCE((SELECT json_agg(json_build_object('id',child.id,'name',child.name,'role',child.role)) FROM agents child WHERE child.reports_to=a.id),'[]'::json) AS agent_direct_reports
        FROM tasks t LEFT JOIN projects p ON p.id=t.project_id LEFT JOIN agents a ON a.id=t.agent_id
        LEFT JOIN agents manager ON manager.id=a.reports_to WHERE t.id=$1`, [run.task_id],

@@ -43,6 +43,32 @@ let stopping = false;
 process.on("SIGINT", () => { stopping = true; });
 process.on("SIGTERM", () => { stopping = true; });
 
+// Scheduler tick: agent schedules live in the web app (POST
+// /api/schedules/tick, guarded by SCHEDULE_TICK_SECRET) and turn into
+// normal tasks there. The worker is the always-on process, so it drives
+// the tick on a slow cadence from both modes. No secret configured means
+// no tick — the endpoint refuses unconfigured calls as well.
+const SCHEDULE_TICK_INTERVAL_MS = 60_000;
+let lastScheduleTickAt = 0;
+async function maybeTickSchedules() {
+  const secret = process.env.SCHEDULE_TICK_SECRET;
+  if (!secret) return;
+  if (Date.now() - lastScheduleTickAt < SCHEDULE_TICK_INTERVAL_MS) return;
+  lastScheduleTickAt = Date.now();
+  const baseUrl = (process.env.APP_URL || "http://127.0.0.1:3000").replace(/\/$/, "");
+  try {
+    const response = await fetch(`${baseUrl}/api/schedules/tick`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-schedule-secret": secret },
+      body: "{}",
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) console.error(`[Worker] Schedule tick returned HTTP ${response.status}.`);
+  } catch (error) {
+    console.error(`[Worker] Schedule tick failed: ${error instanceof Error ? error.message : "connection error"}`);
+  }
+}
+
 // Check Codex CLI status
 async function checkCodexStatus() {
   return new Promise((resolveStatus) => {
@@ -591,6 +617,9 @@ if (useDatabaseMode) {
       if (Date.now() - lastMaintenanceAt >= MAINTENANCE_INTERVAL_MS) {
         lastMaintenanceAt = Date.now();
 
+        // Turn due agent schedules into tasks (throttled inside).
+        await maybeTickSchedules();
+
         // Self-check on startup, on the cadence, and immediately when the
         // circuit breaker suspects a config-load failure. The result rides
         // in the heartbeat so the app can show worker health as a system
@@ -1056,6 +1085,7 @@ if (useDatabaseMode) {
   console.log(`CompanyOS agent worker polling ${baseUrl} every ${interval}ms.`);
   while (!stopping) {
     try {
+      await maybeTickSchedules();
       const response = await fetch(`${baseUrl}/api/agent-runs/worker`, {
         method: "POST",
         headers,
