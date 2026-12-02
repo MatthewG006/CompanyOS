@@ -33,6 +33,9 @@ type AgentActionRequest = {
   transactionDate?: string;
   description?: string;
   opportunityTitle?: string;
+  contactName?: string;
+  contactOrganization?: string;
+  contactEmail?: string;
   recipient?: string;
   subject?: string;
   body?: string;
@@ -406,12 +409,27 @@ const createSalesLeadTool: AgentTool = {
   parseProposal(value) {
     const reason = boundedText(value.reason, 500);
     const opportunityTitle = boundedText(value.opportunity_title, 180);
-    return value.type === "create_sales_lead" && opportunityTitle.length >= 3 && reason.length >= 8
-      ? { reason, opportunityTitle }
-      : null;
+    if (value.type !== "create_sales_lead" || opportunityTitle.length < 3 || reason.length < 8) return null;
+    // Owner-directed prospect path: a task may name a researched prospect's
+    // public contact details so the lead can enter the pipeline for outreach.
+    // The fields are optional, but a present contact_email must be valid.
+    const contactName = boundedText(value.contact_name, 120);
+    const contactOrganization = boundedText(value.contact_organization, 120);
+    const contactEmail = boundedText(value.contact_email, 254).toLowerCase();
+    if (value.contact_email !== undefined && value.contact_email !== null && value.contact_email !== ""
+      && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) return null;
+    return { reason, opportunityTitle, contactName, contactOrganization, contactEmail };
   },
-  approvalPayload(value) { return { opportunity_title: value.opportunityTitle }; },
-  approvalLabel(value) { return `Add sales lead: ${value.opportunityTitle}`; },
+  approvalPayload(value) {
+    return value.contactEmail
+      ? { opportunity_title: value.opportunityTitle, contact_name: value.contactName, contact_organization: value.contactOrganization, contact_email: value.contactEmail }
+      : { opportunity_title: value.opportunityTitle };
+  },
+  approvalLabel(value) {
+    return value.contactEmail
+      ? `Add sales lead (prospect): ${value.opportunityTitle} — ${value.contactEmail}`
+      : `Add sales lead: ${value.opportunityTitle}`;
+  },
   async execute(client, projectId, agentId, rawPayload, runId) {
     const payload = rawPayload && typeof rawPayload === "object" ? rawPayload as Record<string, unknown> : {};
     const opportunityTitle = boundedText(payload.opportunity_title, 180);
@@ -425,7 +443,46 @@ const createSalesLeadTool: AgentTool = {
       [runId, agentId, projectId],
     );
     const sourceItem = source.rows[0];
-    if (!sourceItem) throw new Error("Lead proposals must come from a linked Gmail sales inquiry for this project.");
+    if (!sourceItem) {
+      // Owner-directed prospect path: no Gmail inquiry is linked, but the
+      // approved proposal itself carries the prospect's public contact
+      // details (researched by the agent, approved by the owner). Create or
+      // reuse the contact and open the lead, so the send-side eligibility
+      // checks (active lead, email match, opt-out) can pass on their own
+      // terms. No first-response task is queued here: for a prospect, the
+      // owner directs the outreach draft explicitly.
+      const contactEmail = boundedText(payload.contact_email, 254).toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) {
+        throw new Error("Lead proposals must come from a linked Gmail sales inquiry for this project.");
+      }
+      const contactName = boundedText(payload.contact_name, 120);
+      const contactOrganization = boundedText(payload.contact_organization, 120);
+      const contact = await client.query<{ id: string }>(
+        `INSERT INTO contacts (canonical_key,name,email,organization,source,project_id,updated_at)
+         VALUES ($1,$2,$3,$4,'agent-prospect',$5,NOW())
+         ON CONFLICT (canonical_key) DO UPDATE SET
+           name=COALESCE(contacts.name,EXCLUDED.name),email=COALESCE(contacts.email,EXCLUDED.email),
+           organization=COALESCE(contacts.organization,EXCLUDED.organization),project_id=COALESCE(contacts.project_id,EXCLUDED.project_id),updated_at=NOW()
+         RETURNING id`,
+        [`email:${contactEmail}`, contactName || null, contactEmail, contactOrganization || null, projectId],
+      );
+      const existingLead = await client.query<{ id: string }>(
+        `SELECT id FROM sales_leads WHERE project_id=$1 AND contact_id=$2 AND stage IN ('new','qualified','proposal') ORDER BY updated_at DESC LIMIT 1`,
+        [projectId, contact.rows[0].id],
+      );
+      if (existingLead.rows[0]) return existingLead.rows[0].id;
+      const lead = await client.query<{ id: string }>(
+        `INSERT INTO sales_leads (project_id,contact_id,opportunity_title,stage,estimated_value_cents,follow_up_at,notes)
+         VALUES ($1,$2,$3,'new',0,NOW()+INTERVAL '1 day','Owner-approved prospect outreach.') RETURNING id`,
+        [projectId, contact.rows[0].id, opportunityTitle],
+      );
+      await client.query(
+        `INSERT INTO events (source,event_type,title,severity,project_id,payload)
+         VALUES ('sales-pipeline','sales_lead_created','Owner-approved prospect lead created','info',$1,$2::jsonb)`,
+        [projectId, JSON.stringify({ lead_id: lead.rows[0].id, agent_run_id: runId, agent_id: agentId, stage: "new", via: "prospect" })],
+      );
+      return lead.rows[0].id;
+    }
     const result = await client.query<{ id: string }>(
       `INSERT INTO sales_leads (project_id,contact_id,opportunity_title,stage,estimated_value_cents,follow_up_at,notes,source_attention_item_id)
        VALUES ($1,$2,$3,'new',0,NOW()+INTERVAL '1 day','Owner-approved lead detected from Gmail.',$4)

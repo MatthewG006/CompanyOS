@@ -66,7 +66,7 @@ for (const row of agents) {
     // the owner approves before the worker generates anything.
     "request_image_generation",
     ...(row[0] === "Finance" ? ["request_financial_entry"] : []),
-    ...(row[0] === "Sales" ? ["request_sales_lead"] : []),
+    ...(row[0] === "Sales" ? ["request_sales_lead", "request_email_outreach"] : []),
     ...(["Engineer", "Designer", "Graphics", "Marketing"].includes(row[0]) ? ["request_wordpress_publish"] : []),
     ...(["Engineer", "Designer", "Graphics", "Marketing"].includes(row[0]) ? ["request_wordpress_manage"] : []),
     ...(row[0] === "Marketing" ? ["request_content_item"] : []),
@@ -74,7 +74,7 @@ for (const row of agents) {
   ];
   const result = await client.query(
     "INSERT INTO agents (name,role,department,provider,status,description,allowed_actions,memory_scope) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb) RETURNING id",
-    [...row, JSON.stringify(allowedActions), JSON.stringify(["project", "tasks", "systems"])]
+    [...row, JSON.stringify(allowedActions), JSON.stringify(row[0] === "Sales" ? ["project", "tasks", "systems", "sales"] : ["project", "tasks", "systems"])]
   );
   agentIds[row[0]] = result.rows[0].id;
 }
