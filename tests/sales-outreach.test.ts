@@ -62,7 +62,7 @@ test("recording accepts owner-directed sales proposals, not just Gmail workflow 
   assert.match(actions, /const ownerDirected = run\.input\?\.source === "owner_command" \|\| run\.input\?\.source === "owner_plan";/);
   // A lead proposal records for a sales workflow, or for an owner-directed
   // run whose proposal carries a valid prospect email.
-  assert.ok(actions.includes("(ownerDirected && /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(prospectEmail))"), "owner-directed prospect gate");
+  assert.ok(actions.includes("((ownerDirected || scheduledRun) && /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(prospectEmail))"), "owner-directed prospect gate");
   // An email proposal records for the sales workflows or an owner-directed
   // run, with the grant, the sales scope and the postal address still required.
   assert.match(actions, /!\(workflowCategory === "sales" \|\| workflowCategory === "sales_followup" \|\| workflowCategory === "sales_outreach" \|\| ownerDirected\)/);
@@ -137,4 +137,13 @@ test("sales_outreach runs may propose the outreach email in both recorders", () 
   assert.match(worker, /workflowCategory === "sales_outreach"/);
   // The worker mirror builds the identical lead payload, angle included.
   assert.match(worker, /outreach_angle: outreachAngle/);
+});
+
+test("scheduled prospecting runs may record prospect leads in both recorders", () => {
+  const actions = read("../lib/ai/actions.ts");
+  assert.match(actions, /const scheduledRun = run\.input\?\.source === "schedule";/);
+  assert.ok(actions.includes("((ownerDirected || scheduledRun) &&"), "app scheduled prospect gate");
+  const worker = read("../scripts/agent-worker.mjs");
+  assert.match(worker, /const scheduledRun = runSource === "schedule";/);
+  assert.ok(worker.includes("((ownerDirected || scheduledRun) &&"), "worker scheduled prospect gate");
 });
