@@ -68,7 +68,7 @@ export function ApprovalList({ initial }: { initial: Approval[] }) {
                 <div className="muted">{item.project_name ?? "Company"} · {item.requested_by} · {item.risk_level} risk</div>
                 {item.reason ? <div className="approval-reason">{item.reason}</div> : null}
                 {item.action_type === "send_email" && item.payload ? <div className="approval-email-preview"><div><strong>To:</strong> {String(item.payload.to ?? "")}</div><div><strong>Subject:</strong> {String(item.payload.subject ?? "")}</div><pre>{String(item.payload.body ?? "")}</pre></div> : null}
-                {item.action_type === "draft_text_message" && item.payload ? <div className="approval-email-preview"><div><strong>Text draft for:</strong> {String(item.payload.business_name ?? "")} · {String(item.payload.phone ?? "")}</div><pre>{String(item.payload.body ?? "")}</pre><button type="button" onClick={() => copyDraft(item.id, String(item.payload.body ?? ""))}>{copiedId === item.id ? "Copied" : "Copy text"}</button><div className="muted">Copy only — nothing is sent to this number.</div></div> : null}
+                {item.action_type === "draft_text_message" && item.payload ? <div className="approval-email-preview"><div><strong>Text draft for:</strong> {String(item.payload?.business_name ?? "")} · {String(item.payload?.phone ?? "")}</div><pre>{String(item.payload?.body ?? "")}</pre><button type="button" onClick={() => copyDraft(item.id, String(item.payload?.body ?? ""))}>{copiedId === item.id ? "Copied" : "Copy text"}</button><div className="muted">Copy only — nothing is sent to this number.</div></div> : null}
               </div>
             </div>
             <div className="approval-actions">
