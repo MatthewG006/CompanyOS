@@ -27,6 +27,11 @@ test("the router offers draft_text_message to Sales and teaches its use", () => 
   const router = read("../lib/ai/router.ts");
   assert.match(router, /includes\("request_text_draft"\) && task\.agent_name\?\.toLowerCase\(\) === "sales" \? \["draft_text_message"\]/);
   assert.match(router, /For draft_text_message: when a qualified prospect has a phone number but no public email/);
+  // Owner-supplied prospect details are the research record: the agent
+  // must not refuse a drafting task for lack of fresh public sources
+  // (2026-12-02 refusal on the batch-1/2 phone-only prospects).
+  assert.match(router, /those supplied details are the research record/);
+  assert.match(router, /do not re-verify that no email exists/);
 });
 
 test("both recorders accept draft_text_message from the Sales agent only", () => {
