@@ -72,6 +72,27 @@ test("recording accepts owner-directed sales proposals, not just Gmail workflow 
   assert.match(actions, /const context = \(workflowContext && typeof workflowContext === "object" \? workflowContext : \{\}\) as Record<string, unknown>;/);
 });
 
+test("the DB worker mirrors both sales proposal types (command-bar runs never reach the app recorder)", () => {
+  const worker = read("../scripts/agent-worker.mjs");
+  // The mirror reads the run's origin and workflow context off the claimed
+  // run, the same fields the app-side recorder gates on.
+  assert.match(worker, /const ownerDirected = runSource === "owner_command" \|\| runSource === "owner_plan";/);
+  assert.match(worker, /claimed\.input\?\.workflow_context/);
+  // create_sales_lead: Sales + request_sales_lead, sales workflow or an
+  // owner-directed prospect email, registry payload and label.
+  assert.match(worker, /task\.agent_allowed_actions\.includes\("request_sales_lead"\)/);
+  assert.match(worker, /'create_sales_lead',\$7,\$8::jsonb\)/);
+  assert.match(worker, /Add sales lead \(prospect\):/);
+  // send_email: outreach grant + sales memory scope + the worker's postal
+  // address, then the same lead binding and outbound row as the app side.
+  assert.match(worker, /task\.agent_allowed_actions\.includes\("request_email_outreach"\)/);
+  assert.match(worker, /task\.agent_memory_scope\.includes\("sales"\)/);
+  assert.match(worker, /process\.env\.COMPANYOS_POSTAL_ADDRESS/);
+  assert.match(worker, /'send_email',\$7,\$8::jsonb\)/);
+  assert.match(worker, /INSERT INTO outbound_messages \(approval_id,project_id,contact_id,channel,recipient,subject,body\)/);
+  assert.match(worker, /DELETE FROM approvals WHERE id=\$1/);
+});
+
 test("the router teaches the prospect fields and keeps send_email behind the outreach grant", () => {
   const router = read("../lib/ai/router.ts");
   assert.match(router, /includes\("request_email_outreach"\) && task\.agent_name\?\.toLowerCase\(\) === "sales" && Array\.isArray\(\(memory as AgentMemory\)\.sales_opportunities\) \? \["send_email"\]/);

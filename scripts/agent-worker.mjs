@@ -1043,6 +1043,110 @@ if (useDatabaseMode) {
                     );
                     proposalCount += 1;
                   }
+                  // Mirror createSalesLeadTool in lib/ai/tool-registry.ts
+                  // and the recording gate in lib/ai/actions.ts: only the
+                  // Sales agent holding request_sales_lead may propose a
+                  // lead, and the run must be a sales workflow or an
+                  // owner-directed run (a command the owner typed or a
+                  // plan the owner approved) whose proposal carries the
+                  // prospect's public contact email. Payload shape and
+                  // approval label match the registry exactly so an
+                  // approved row executes identically in both modes.
+                  const runSource = typeof claimed.input?.source === "string" ? claimed.input.source : "";
+                  const ownerDirected = runSource === "owner_command" || runSource === "owner_plan";
+                  const workflowContext = claimed.input?.workflow_context && typeof claimed.input.workflow_context === "object" ? claimed.input.workflow_context : null;
+                  const workflowCategory = workflowContext ? String(workflowContext.category ?? "") : "";
+                  const canProposeSalesLead = task.agent_name?.toLowerCase() === "sales"
+                    && Array.isArray(task.agent_allowed_actions) && task.agent_allowed_actions.includes("request_sales_lead");
+                  if (canProposeSalesLead && task.project_id) {
+                    for (const [idx, prop] of parsed.proposed_actions.slice(0, 5).entries()) {
+                      if (prop?.type !== "create_sales_lead") continue;
+                      const reason = boundedText(prop.reason, 500);
+                      const opportunityTitle = boundedText(prop.opportunity_title, 180);
+                      if (opportunityTitle.length < 3 || reason.length < 8) continue;
+                      const contactName = boundedText(prop.contact_name, 120);
+                      const contactOrganization = boundedText(prop.contact_organization, 120);
+                      const contactEmail = boundedText(prop.contact_email, 254).toLowerCase();
+                      if (prop.contact_email !== undefined && prop.contact_email !== null && prop.contact_email !== ""
+                        && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) continue;
+                      if (!(workflowCategory === "sales" || (ownerDirected && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)))) continue;
+                      const payload = contactEmail
+                        ? { opportunity_title: opportunityTitle, contact_name: contactName, contact_organization: contactOrganization, contact_email: contactEmail }
+                        : { opportunity_title: opportunityTitle };
+                      const label = contactEmail
+                        ? `Add sales lead (prospect): ${opportunityTitle} — ${contactEmail}`
+                        : `Add sales lead: ${opportunityTitle}`;
+                      await pool.query(
+                        `INSERT INTO approvals (project_id,requested_by,action,risk_level,reason,agent_run_id,agent_id,action_type,proposal_index,payload)
+                         VALUES ($1,$2,$3,'high',$4,$5,$6,'create_sales_lead',$7,$8::jsonb)
+                         ON CONFLICT (agent_run_id,proposal_index) WHERE agent_run_id IS NOT NULL AND proposal_index IS NOT NULL DO NOTHING`,
+                        [task.project_id, task.agent_name ?? "Agent", `${label} · for: ${task.title}`, reason, claimed.id, task.agent_id, idx, JSON.stringify(payload)],
+                      );
+                      proposalCount += 1;
+                    }
+                  }
+                  // Mirror sendEmailTool in lib/ai/tool-registry.ts and
+                  // the recording gate in lib/ai/actions.ts: only the
+                  // Sales agent holding request_email_outreach and the
+                  // sales memory scope may propose email, the run must be
+                  // a sales workflow or owner-directed, and the postal
+                  // address must be configured for this worker. The
+                  // approval is bound to a contact on an active lead
+                  // (opt-outs excluded) before it can stand; without a
+                  // match it is removed again, exactly as the app-side
+                  // recorder does.
+                  const postalAddress = (process.env.COMPANYOS_POSTAL_ADDRESS || "").trim();
+                  const canProposeEmail = task.agent_name?.toLowerCase() === "sales"
+                    && Array.isArray(task.agent_allowed_actions) && task.agent_allowed_actions.includes("request_email_outreach")
+                    && Array.isArray(task.agent_memory_scope) && task.agent_memory_scope.includes("sales")
+                    && (workflowCategory === "sales" || workflowCategory === "sales_followup" || ownerDirected)
+                    && postalAddress.length > 0;
+                  if (canProposeEmail && task.project_id) {
+                    for (const [idx, prop] of parsed.proposed_actions.slice(0, 5).entries()) {
+                      if (prop?.type !== "send_email") continue;
+                      const reason = boundedText(prop.reason, 500);
+                      const recipient = boundedText(prop.to, 254).toLowerCase();
+                      const subject = boundedText(prop.subject, 160);
+                      const body = boundedText(prop.body, 6000);
+                      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient) || subject.length < 3 || body.length < 20 || reason.length < 8) continue;
+                      const inserted = await pool.query(
+                        `INSERT INTO approvals (project_id,requested_by,action,risk_level,reason,agent_run_id,agent_id,action_type,proposal_index,payload)
+                         VALUES ($1,$2,$3,'high',$4,$5,$6,'send_email',$7,$8::jsonb)
+                         ON CONFLICT (agent_run_id,proposal_index) WHERE agent_run_id IS NOT NULL AND proposal_index IS NOT NULL DO NOTHING RETURNING id`,
+                        [task.project_id, task.agent_name ?? "Agent", `Send email to ${recipient}: ${subject} · for: ${task.title}`, reason, claimed.id, task.agent_id, idx, JSON.stringify({ to: recipient, subject, body, reason })],
+                      );
+                      if (!inserted.rows[0]) continue;
+                      const approvalId = inserted.rows[0].id;
+                      const followupLeadId = workflowCategory === "sales_followup" && typeof workflowContext?.sales_lead_id === "string"
+                        && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(workflowContext.sales_lead_id)
+                        ? workflowContext.sales_lead_id : null;
+                      if (workflowCategory === "sales_followup" && !followupLeadId) {
+                        await pool.query("DELETE FROM approvals WHERE id=$1", [approvalId]);
+                        continue;
+                      }
+                      const finalBody = `${body}\n\n${postalAddress}\nTo stop receiving these emails, reply with “unsubscribe”.`;
+                      const target = await pool.query(
+                        `SELECT c.id FROM contacts c JOIN sales_leads l ON l.contact_id=c.id
+                         WHERE l.project_id=$1 AND l.stage IN ('new','qualified','proposal') AND LOWER(c.email)=LOWER($2)
+                           AND ($3::uuid IS NULL OR l.id=$3)
+                           AND NOT EXISTS (SELECT 1 FROM contact_channel_preferences p WHERE p.contact_id=c.id AND p.channel='email' AND p.status='opted_out')
+                         ORDER BY l.updated_at DESC LIMIT 1`,
+                        [task.project_id, recipient, followupLeadId],
+                      );
+                      const contactId = target.rows[0]?.id;
+                      if (!contactId) {
+                        await pool.query("DELETE FROM approvals WHERE id=$1", [approvalId]);
+                        continue;
+                      }
+                      await pool.query(
+                        `INSERT INTO outbound_messages (approval_id,project_id,contact_id,channel,recipient,subject,body)
+                         VALUES ($1,$2,$3,'email',$4,$5,$6)`,
+                        [approvalId, task.project_id, contactId, recipient, subject, finalBody],
+                      );
+                      await pool.query("UPDATE approvals SET payload=$2::jsonb WHERE id=$1", [approvalId, JSON.stringify({ to: recipient, subject, body: finalBody, reason })]);
+                      proposalCount += 1;
+                    }
+                  }
                 }
               }
             } catch (propErr) {
