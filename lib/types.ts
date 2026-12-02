@@ -212,6 +212,26 @@ export type SalesLeadRow = {
   first_contacted_at: string | null;
 };
 
+export type SalesProspectRow = {
+  business_name: string;
+  location: string;
+  contact_channel: string;
+  email: string | null;
+  phone: string | null;
+  observed_need: string;
+  source: string;
+  researched_at: string | null;
+  verdict: string;
+  service_fit: string;
+  likely_need: string;
+  decision_maker_access: string;
+  timing: string;
+  evidence: string;
+  first_contact_angle: string;
+  status: string;
+  project_name: string | null;
+};
+
 export type LeadOutcome = {
   id: string;
   lead_id: string;

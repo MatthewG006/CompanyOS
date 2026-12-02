@@ -8,6 +8,7 @@ import type {
   ContentItem,
   LeadOutcome,
   SalesLeadRow,
+  SalesProspectRow,
   DashboardData,
   EventItem,
   ExternalRecord,
@@ -351,6 +352,102 @@ async function sliceSalesLeads(): Promise<SalesLeadRow[]> {
       ORDER BY l.created_at DESC LIMIT 200`)).rows;
 }
 
+async function sliceSalesProspects(): Promise<SalesProspectRow[]> {
+  if ((await dbSource()) === "demo") return [];
+  const runs = (await query<{ result: unknown; completed_at: string | null; project_name: string | null }>(
+    `SELECT r.result, r.completed_at::text, p.name AS project_name
+     FROM agent_runs r JOIN agents a ON a.id=r.agent_id
+     LEFT JOIN tasks t ON t.id=r.task_id LEFT JOIN projects p ON p.id=t.project_id
+     WHERE LOWER(a.name)='sales' AND r.status='completed' AND r.result IS NOT NULL
+     ORDER BY r.completed_at DESC LIMIT 60`,
+  )).rows;
+  const text = (value: unknown, limit: number) => (typeof value === "string" ? value.trim().slice(0, limit) : "");
+  const byName = new Map<string, SalesProspectRow>();
+  for (const run of runs) {
+    // Run results store the agent's raw output as JSON text. Only
+    // prospecting runs carry structured work_completed entries with a
+    // qualification verdict — everything else is skipped.
+    let parsed: unknown = null;
+    try {
+      const raw = run.result && typeof run.result === "object" ? (run.result as { text?: unknown }).text : null;
+      parsed = typeof raw === "string" ? JSON.parse(raw) : null;
+    } catch { parsed = null; }
+    const work = parsed && typeof parsed === "object" ? (parsed as { work_completed?: unknown }).work_completed : null;
+    if (!Array.isArray(work)) continue;
+    for (const entry of work) {
+      if (!entry || typeof entry !== "object") continue;
+      const item = entry as Record<string, unknown>;
+      const qualification = item.qualification && typeof item.qualification === "object" ? item.qualification as Record<string, unknown> : {};
+      const businessName = text(item.business_name, 200);
+      const verdict = text(qualification.verdict, 40).toLowerCase();
+      if (!businessName || !verdict) continue;
+      const key = businessName.toLowerCase();
+      if (byName.has(key)) continue; // runs are newest-first: first sighting wins
+      const channel = text(item.public_contact_channel, 500);
+      byName.set(key, {
+        business_name: businessName,
+        location: text(item.location, 300),
+        contact_channel: channel,
+        email: channel.match(/[^\s@;,]+@[^\s@;,]+\.[^\s@;,]+/)?.[0].toLowerCase() ?? null,
+        phone: channel.match(/\(?\d{3}\)?[\s.\-]\d{3}[\s.\-]\d{4}/)?.[0] ?? null,
+        observed_need: text(item.observed_need, 1000),
+        source: text(item.source, 500),
+        researched_at: text(item.date, 40) || run.completed_at,
+        verdict,
+        service_fit: text(qualification.service_fit, 1000),
+        likely_need: text(qualification.likely_need, 1000),
+        decision_maker_access: text(qualification.decision_maker_access, 1000),
+        timing: text(qualification.timing, 500),
+        evidence: text(qualification.evidence, 1000),
+        first_contact_angle: text(item.first_contact_angle, 1000),
+        status: verdict,
+        project_name: run.project_name,
+      });
+    }
+  }
+  const prospects = [...byName.values()];
+  if (!prospects.length) return prospects;
+  // Live status for qualified prospects, resolved from the pipeline's own
+  // records: leads, pending approvals, sent mail, and kept text drafts.
+  const leadRows = (await query<{ email: string | null; first_contacted_at: string | null }>(
+    "SELECT LOWER(c.email) AS email, l.first_contacted_at::text FROM sales_leads l JOIN contacts c ON c.id=l.contact_id",
+  )).rows;
+  const pendingRows = (await query<{ action_type: string; payload: unknown }>(
+    "SELECT action_type, payload FROM approvals WHERE status='pending' AND action_type IN ('create_sales_lead','send_email','draft_text_message')",
+  )).rows;
+  const sentRows = (await query<{ recipient: string }>(
+    "SELECT DISTINCT LOWER(recipient) AS recipient FROM outbound_messages WHERE channel='email' AND status='sent'",
+  )).rows;
+  const keptRows = (await query<{ payload: unknown }>(
+    "SELECT payload FROM events WHERE event_type='text_draft_kept'",
+  )).rows;
+  const payloadOf = (value: unknown) => (value && typeof value === "object" ? value as Record<string, unknown> : {});
+  const leadByEmail = new Map(leadRows.filter((row) => row.email).map((row) => [row.email as string, row]));
+  const sentEmails = new Set(sentRows.map((row) => row.recipient));
+  const pendingLeadEmails = new Set(pendingRows.filter((row) => row.action_type === "create_sales_lead").map((row) => text(payloadOf(row.payload).contact_email, 254).toLowerCase()).filter(Boolean));
+  const pendingSendEmails = new Set(pendingRows.filter((row) => row.action_type === "send_email").map((row) => text(payloadOf(row.payload).to, 254).toLowerCase()).filter(Boolean));
+  const pendingTextBusinesses = new Set(pendingRows.filter((row) => row.action_type === "draft_text_message").map((row) => text(payloadOf(row.payload).business_name, 200).toLowerCase()).filter(Boolean));
+  const keptTextBusinesses = new Set(keptRows.map((row) => text(payloadOf(row.payload).business_name, 200).toLowerCase()).filter(Boolean));
+  for (const prospect of prospects) {
+    if (prospect.verdict !== "qualified") continue;
+    if (prospect.email) {
+      if (sentEmails.has(prospect.email)) prospect.status = "emailed";
+      else if (pendingSendEmails.has(prospect.email)) prospect.status = "email draft awaiting approval";
+      else if (leadByEmail.has(prospect.email)) prospect.status = leadByEmail.get(prospect.email)?.first_contacted_at ? "contacted" : "lead approved — draft in progress";
+      else if (pendingLeadEmails.has(prospect.email)) prospect.status = "lead awaiting approval";
+      else prospect.status = "researched";
+    } else {
+      const key = prospect.business_name.toLowerCase();
+      if (keptTextBusinesses.has(key)) prospect.status = "text draft saved";
+      else if (pendingTextBusinesses.has(key)) prospect.status = "text draft awaiting approval";
+      else prospect.status = "researched";
+    }
+  }
+  const verdictRank = (verdict: string) => (verdict === "qualified" ? 0 : verdict === "poor-fit" ? 1 : 2);
+  prospects.sort((a, b) => verdictRank(a.verdict) - verdictRank(b.verdict) || String(b.researched_at ?? "").localeCompare(String(a.researched_at ?? "")));
+  return prospects;
+}
+
 async function sliceLeadOutcomes(): Promise<LeadOutcome[]> {
   if ((await dbSource()) === "demo") return demoLeadOutcomes;
   return (await query<LeadOutcome>(`SELECT o.id,o.lead_id,p.name AS project_name,l.opportunity_title,o.outcome,o.note,o.created_at::text
@@ -383,6 +480,10 @@ export async function getEventsData() {
 
 export async function getApprovalsData() {
   return sourceOf({ approvals: await sliceApprovals() });
+}
+
+export async function getSalesProspectsData() {
+  return sourceOf({ prospects: await sliceSalesProspects() });
 }
 
 export async function getIntegrationsData() {
