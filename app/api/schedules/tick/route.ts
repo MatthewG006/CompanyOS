@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { apiError, apiErrorFrom, databaseUnavailable } from "@/lib/api-errors";
 import { databaseAvailable, query, transaction } from "@/lib/db";
 import { queueTaskExecution } from "@/lib/ai/queue-task-run";
+import { processNextOutboundEmail } from "@/lib/workflows/outbound-email";
+import { dispatchDueSalesFollowups } from "@/lib/workflows/sales-followups";
 import {
   bodyScheduleSecret,
   nextRunAfter,
@@ -146,6 +148,13 @@ async function processSchedule(scheduleId: string, now: Date): Promise<TickOutco
  * calls this on its maintenance cadence (see scripts/agent-worker.mjs);
  * a plain cron `curl` works too. Schedules only create tasks — every
  * resulting proposal still needs owner approval, exactly as today.
+ *
+ * The tick also carries the HTTP worker route's ancillary jobs —
+ * outbound email dispatch and due sales follow-ups — because the
+ * database worker never calls that route, so without this they would
+ * never run in production. Each dispatch is isolated behind its own
+ * try/catch: a failure there is reported in the response and must
+ * never fail the tick or block schedule processing.
  */
 export async function POST(request: Request) {
   let body: unknown = null;
@@ -174,7 +183,36 @@ export async function POST(request: Request) {
       const outcome = await processSchedule(row.id, now);
       if (outcome) outcomes.push(outcome);
     }
-    return NextResponse.json({ ok: true, processed: outcomes.length, outcomes });
+    // Ancillary dispatch, bounded per tick so one backlog cannot hold
+    // the tick open: up to three queued outbound emails, then one
+    // follow-up sweep. Failures are collected, never thrown.
+    let outboundProcessed = 0;
+    let outboundError: string | undefined;
+    try {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const processed = await processNextOutboundEmail();
+        if (!processed) break;
+        outboundProcessed += 1;
+      }
+    } catch (error) {
+      outboundError = error instanceof Error ? error.message.slice(0, 300) : "Outbound email dispatch failed.";
+    }
+    let salesFollowupsCreated = 0;
+    let followupsError: string | undefined;
+    try {
+      salesFollowupsCreated = await dispatchDueSalesFollowups();
+    } catch (error) {
+      followupsError = error instanceof Error ? error.message.slice(0, 300) : "Sales follow-up dispatch failed.";
+    }
+    return NextResponse.json({
+      ok: true,
+      processed: outcomes.length,
+      outcomes,
+      outbound_processed: outboundProcessed,
+      sales_followups_created: salesFollowupsCreated,
+      ...(outboundError ? { outbound_error: outboundError } : {}),
+      ...(followupsError ? { followups_error: followupsError } : {}),
+    });
   } catch (error) {
     return apiErrorFrom(error, "Could not process due schedules.", 500);
   }
