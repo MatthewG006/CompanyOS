@@ -60,7 +60,7 @@ export async function recordAgentProposals(client: PoolClient, runId: string, re
     if (tool.actionType === "send_email" && (run.agent_name?.toLowerCase() !== "sales"
       || !run.allowed_actions.includes("request_email_outreach")
       || !Array.isArray(run.memory_scope) || !run.memory_scope.includes("sales")
-      || !(workflowCategory === "sales" || workflowCategory === "sales_followup" || ownerDirected)
+      || !(workflowCategory === "sales" || workflowCategory === "sales_followup" || workflowCategory === "sales_outreach" || ownerDirected)
       || !process.env.COMPANYOS_POSTAL_ADDRESS?.trim())) continue;
     if (tool.actionType === "update_support_case" && (run.agent_name?.toLowerCase() !== "support"
       || !Array.isArray(run.memory_scope) || !run.memory_scope.includes("support")

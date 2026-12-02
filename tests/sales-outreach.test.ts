@@ -65,7 +65,7 @@ test("recording accepts owner-directed sales proposals, not just Gmail workflow 
   assert.ok(actions.includes("(ownerDirected && /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(prospectEmail))"), "owner-directed prospect gate");
   // An email proposal records for the sales workflows or an owner-directed
   // run, with the grant, the sales scope and the postal address still required.
-  assert.match(actions, /!\(workflowCategory === "sales" \|\| workflowCategory === "sales_followup" \|\| ownerDirected\)/);
+  assert.match(actions, /!\(workflowCategory === "sales" \|\| workflowCategory === "sales_followup" \|\| workflowCategory === "sales_outreach" \|\| ownerDirected\)/);
   assert.match(actions, /!run\.allowed_actions\.includes\("request_email_outreach"\)/);
   // An owner-directed send has no workflow context; the follow-up handling
   // must tolerate that instead of dereferencing an absent context.
@@ -107,4 +107,34 @@ test("the router teaches the prospect fields and keeps send_email behind the out
   assert.match(router, /includes\("request_email_outreach"\) && task\.agent_name\?\.toLowerCase\(\) === "sales" && Array\.isArray\(\(memory as AgentMemory\)\.sales_opportunities\) \? \["send_email"\]/);
   assert.match(router, /For an owner-directed prospect/);
   assert.match(router, /"contact_email":"prospect public email — only for an owner-directed prospect"/);
+});
+
+test("create_sales_lead carries the research angle into the approval payload", () => {
+  const registry = read("../lib/ai/tool-registry.ts");
+  const tool = registry.slice(registry.indexOf('actionType: "create_sales_lead"'), registry.indexOf('actionType: "send_email"'));
+  assert.match(tool, /value\.outreach_angle/);
+  assert.match(tool, /outreach_angle: value\.outreachAngle/);
+  const router = read("../lib/ai/router.ts");
+  assert.match(router, /"outreach_angle": the first-contact angle/);
+});
+
+test("an approved prospect lead queues its own first-outreach drafting task", () => {
+  const registry = read("../lib/ai/tool-registry.ts");
+  const tool = registry.slice(registry.indexOf('actionType: "create_sales_lead"'), registry.indexOf('actionType: "send_email"'));
+  assert.match(tool, /Draft first outreach email for/);
+  assert.match(tool, /prospect-outreach-workflow/);
+  assert.match(tool, /category: "sales_outreach"/);
+  assert.match(tool, /sales_outreach_draft_queue_failed/);
+  // The generic follow-up sweep waits a week for prospect leads: the
+  // first-outreach draft is queued immediately instead.
+  assert.match(tool, /INTERVAL '7 days','Owner-approved prospect outreach\.'/);
+});
+
+test("sales_outreach runs may propose the outreach email in both recorders", () => {
+  const actions = read("../lib/ai/actions.ts");
+  assert.match(actions, /workflowCategory === "sales_outreach"/);
+  const worker = read("../scripts/agent-worker.mjs");
+  assert.match(worker, /workflowCategory === "sales_outreach"/);
+  // The worker mirror builds the identical lead payload, angle included.
+  assert.match(worker, /outreach_angle: outreachAngle/);
 });

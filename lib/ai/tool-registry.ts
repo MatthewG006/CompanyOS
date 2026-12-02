@@ -36,6 +36,7 @@ type AgentActionRequest = {
   contactName?: string;
   contactOrganization?: string;
   contactEmail?: string;
+  outreachAngle?: string;
   recipient?: string;
   subject?: string;
   body?: string;
@@ -418,11 +419,12 @@ const createSalesLeadTool: AgentTool = {
     const contactEmail = boundedText(value.contact_email, 254).toLowerCase();
     if (value.contact_email !== undefined && value.contact_email !== null && value.contact_email !== ""
       && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) return null;
-    return { reason, opportunityTitle, contactName, contactOrganization, contactEmail };
+    const outreachAngle = boundedText(value.outreach_angle, 500);
+    return { reason, opportunityTitle, contactName, contactOrganization, contactEmail, outreachAngle };
   },
   approvalPayload(value) {
     return value.contactEmail
-      ? { opportunity_title: value.opportunityTitle, contact_name: value.contactName, contact_organization: value.contactOrganization, contact_email: value.contactEmail }
+      ? { opportunity_title: value.opportunityTitle, contact_name: value.contactName, contact_organization: value.contactOrganization, contact_email: value.contactEmail, ...(value.outreachAngle ? { outreach_angle: value.outreachAngle } : {}) }
       : { opportunity_title: value.opportunityTitle };
   },
   approvalLabel(value) {
@@ -452,6 +454,7 @@ const createSalesLeadTool: AgentTool = {
       // terms. No first-response task is queued here: for a prospect, the
       // owner directs the outreach draft explicitly.
       const contactEmail = boundedText(payload.contact_email, 254).toLowerCase();
+      const outreachAngle = boundedText(payload.outreach_angle, 500);
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) {
         throw new Error("Lead proposals must come from a linked Gmail sales inquiry for this project.");
       }
@@ -473,7 +476,7 @@ const createSalesLeadTool: AgentTool = {
       if (existingLead.rows[0]) return existingLead.rows[0].id;
       const lead = await client.query<{ id: string }>(
         `INSERT INTO sales_leads (project_id,contact_id,opportunity_title,stage,estimated_value_cents,follow_up_at,notes)
-         VALUES ($1,$2,$3,'new',0,NOW()+INTERVAL '1 day','Owner-approved prospect outreach.') RETURNING id`,
+         VALUES ($1,$2,$3,'new',0,NOW()+INTERVAL '7 days','Owner-approved prospect outreach.') RETURNING id`,
         [projectId, contact.rows[0].id, opportunityTitle],
       );
       await client.query(
@@ -481,6 +484,37 @@ const createSalesLeadTool: AgentTool = {
          VALUES ('sales-pipeline','sales_lead_created','Owner-approved prospect lead created','info',$1,$2::jsonb)`,
         [projectId, JSON.stringify({ lead_id: lead.rows[0].id, agent_run_id: runId, agent_id: agentId, stage: "new", via: "prospect" })],
       );
+      // The owner's flow for a prospect is: approve the lead, then approve
+      // the outreach draft. Queue that drafting task now so the draft
+      // proposal appears on its own — no owner command needed. A queue
+      // failure must not fail the lead creation itself, so it is caught
+      // and surfaced as an event instead.
+      try {
+        const draftTitle = `Draft first outreach email for ${opportunityTitle}`.slice(0, 200);
+        const draftTask = await client.query<{ id: string }>(
+          `INSERT INTO tasks (project_id,agent_id,title,priority,status) VALUES ($1,$2,$3,'normal','todo') RETURNING id`,
+          [projectId, agentId, draftTitle],
+        );
+        await queueTaskExecution(client, {
+          projectId,
+          agentId,
+          taskId: draftTask.rows[0].id,
+          title: draftTitle,
+          priority: "normal",
+          source: "prospect-outreach-workflow",
+          instructionsHeading: "Workflow instructions for this task:",
+          instructions: `This is the FIRST outreach to an owner-approved prospect — not a follow-up; they have never been contacted. Business: ${opportunityTitle}. Contact email: ${contactEmail}. First-contact angle from the qualifying research: ${outreachAngle || "none supplied — build the draft from the business name and the project's services"}. Draft one first-contact email and propose it as a single send_email action for the owner's approval. Keep it short and specific to this business, and end by asking whether a quick conversation is useful. Sign as Matthew, Sky Mountain Graphics, "The peak of creativity", (786) 353-5194. Propose no other action.`,
+          inputExtras: { workflow_context: { category: "sales_outreach", sales_lead_id: lead.rows[0].id, opportunity_title: opportunityTitle } },
+        });
+      } catch {
+        try {
+          await client.query(
+            `INSERT INTO events (source,event_type,title,severity,project_id,payload)
+             VALUES ('sales-pipeline','sales_outreach_draft_queue_failed','First-outreach draft was not queued for a prospect lead','warning',$1,$2::jsonb)`,
+            [projectId, JSON.stringify({ lead_id: lead.rows[0].id, agent_run_id: runId, agent_id: agentId, via: "prospect" })],
+          );
+        } catch { /* the lead stands either way */ }
+      }
       return lead.rows[0].id;
     }
     const result = await client.query<{ id: string }>(

@@ -1067,11 +1067,12 @@ if (useDatabaseMode) {
                       const contactName = boundedText(prop.contact_name, 120);
                       const contactOrganization = boundedText(prop.contact_organization, 120);
                       const contactEmail = boundedText(prop.contact_email, 254).toLowerCase();
+                      const outreachAngle = boundedText(prop.outreach_angle, 500);
                       if (prop.contact_email !== undefined && prop.contact_email !== null && prop.contact_email !== ""
                         && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) continue;
                       if (!(workflowCategory === "sales" || (ownerDirected && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)))) continue;
                       const payload = contactEmail
-                        ? { opportunity_title: opportunityTitle, contact_name: contactName, contact_organization: contactOrganization, contact_email: contactEmail }
+                        ? { opportunity_title: opportunityTitle, contact_name: contactName, contact_organization: contactOrganization, contact_email: contactEmail, ...(outreachAngle ? { outreach_angle: outreachAngle } : {}) }
                         : { opportunity_title: opportunityTitle };
                       const label = contactEmail
                         ? `Add sales lead (prospect): ${opportunityTitle} — ${contactEmail}`
@@ -1099,7 +1100,7 @@ if (useDatabaseMode) {
                   const canProposeEmail = task.agent_name?.toLowerCase() === "sales"
                     && Array.isArray(task.agent_allowed_actions) && task.agent_allowed_actions.includes("request_email_outreach")
                     && Array.isArray(task.agent_memory_scope) && task.agent_memory_scope.includes("sales")
-                    && (workflowCategory === "sales" || workflowCategory === "sales_followup" || ownerDirected)
+                    && (workflowCategory === "sales" || workflowCategory === "sales_followup" || workflowCategory === "sales_outreach" || ownerDirected)
                     && postalAddress.length > 0;
                   if (canProposeEmail && task.project_id) {
                     for (const [idx, prop] of parsed.proposed_actions.slice(0, 5).entries()) {
