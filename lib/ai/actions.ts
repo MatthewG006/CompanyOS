@@ -52,11 +52,17 @@ export async function recordAgentProposals(client: PoolClient, runId: string, re
     // owner is directing the work personally, so a Gmail workflow context
     // is not the only path in. Scheduled and autonomous runs never qualify.
     const ownerDirected = run.input?.source === "owner_command" || run.input?.source === "owner_plan";
+    // Scheduled runs are also the owner's direction — he created and
+    // enabled the schedule — but only for PROSPECT lead proposals, the
+    // path that carries a valid public contact_email (see the gate
+    // below). Gmail-inquiry leads and send_email proposals from
+    // scheduled runs still never qualify.
+    const scheduledRun = run.input?.source === "schedule";
     const prospectEmail = typeof (proposal as Record<string, unknown>).contact_email === "string"
       ? String((proposal as Record<string, unknown>).contact_email).trim().toLowerCase() : "";
     if (tool.actionType === "record_income" && (run.agent_name?.toLowerCase() !== "finance" || !workflowContext || typeof workflowContext !== "object" || (workflowContext as Record<string, unknown>).category !== "billing")) continue;
     if (tool.actionType === "create_sales_lead" && (run.agent_name?.toLowerCase() !== "sales"
-      || !(workflowCategory === "sales" || (ownerDirected && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(prospectEmail))))) continue;
+      || !(workflowCategory === "sales" || ((ownerDirected || scheduledRun) && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(prospectEmail))))) continue;
     if (tool.actionType === "send_email" && (run.agent_name?.toLowerCase() !== "sales"
       || !run.allowed_actions.includes("request_email_outreach")
       || !Array.isArray(run.memory_scope) || !run.memory_scope.includes("sales")

@@ -1054,6 +1054,7 @@ if (useDatabaseMode) {
                   // approved row executes identically in both modes.
                   const runSource = typeof claimed.input?.source === "string" ? claimed.input.source : "";
                   const ownerDirected = runSource === "owner_command" || runSource === "owner_plan";
+                  const scheduledRun = runSource === "schedule";
                   const workflowContext = claimed.input?.workflow_context && typeof claimed.input.workflow_context === "object" ? claimed.input.workflow_context : null;
                   const workflowCategory = workflowContext ? String(workflowContext.category ?? "") : "";
                   const canProposeSalesLead = task.agent_name?.toLowerCase() === "sales"
@@ -1070,7 +1071,7 @@ if (useDatabaseMode) {
                       const outreachAngle = boundedText(prop.outreach_angle, 500);
                       if (prop.contact_email !== undefined && prop.contact_email !== null && prop.contact_email !== ""
                         && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) continue;
-                      if (!(workflowCategory === "sales" || (ownerDirected && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)))) continue;
+                      if (!(workflowCategory === "sales" || ((ownerDirected || scheduledRun) && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)))) continue;
                       const payload = contactEmail
                         ? { opportunity_title: opportunityTitle, contact_name: contactName, contact_organization: contactOrganization, contact_email: contactEmail, ...(outreachAngle ? { outreach_angle: outreachAngle } : {}) }
                         : { opportunity_title: opportunityTitle };
