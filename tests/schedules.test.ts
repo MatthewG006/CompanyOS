@@ -171,3 +171,22 @@ test("tick route: secret-guarded, proxy-allowlisted, creates tasks through the s
   const proxy = read("../proxy.ts");
   assert.match(proxy, /"\/api\/schedules\/tick"/, "the proxy must allowlist the tick path like the lead intake");
 });
+
+test("tick route: also dispatches outbound email and sales follow-ups, each isolated", () => {
+  const route = read("../app/api/schedules/tick/route.ts");
+  assert.match(route, /import \{ processNextOutboundEmail \} from "@\/lib\/workflows\/outbound-email";/);
+  assert.match(route, /import \{ dispatchDueSalesFollowups \} from "@\/lib\/workflows\/sales-followups";/);
+  // Outbound dispatch is bounded (up to three messages per tick) and
+  // both dispatches sit behind their own try/catch so a dispatch
+  // failure can never fail the tick or block schedule processing.
+  assert.match(route, /for \(let attempt = 0; attempt < 3; attempt \+= 1\) \{\s*\n\s*const processed = await processNextOutboundEmail\(\);/);
+  assert.match(route, /\} catch \(error\) \{\s*\n\s*outboundError = error instanceof Error/);
+  assert.match(route, /salesFollowupsCreated = await dispatchDueSalesFollowups\(\);/);
+  assert.match(route, /\} catch \(error\) \{\s*\n\s*followupsError = error instanceof Error/);
+  // The existing response fields stay, and the dispatch counts ride along.
+  assert.match(route, /ok: true,\s*\n\s*processed: outcomes\.length,\s*\n\s*outcomes,/);
+  assert.match(route, /outbound_processed: outboundProcessed,/);
+  assert.match(route, /sales_followups_created: salesFollowupsCreated,/);
+  assert.match(route, /outbound_error: outboundError/);
+  assert.match(route, /followups_error: followupsError/);
+});
