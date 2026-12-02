@@ -60,6 +60,14 @@ UPDATE agents SET memory_scope='["project","tasks","systems"]'::jsonb WHERE memo
 UPDATE agents SET allowed_actions='["request_task_creation"]'::jsonb WHERE allowed_actions='[]'::jsonb;
 UPDATE agents SET allowed_actions=allowed_actions || '["request_task_status_change"]'::jsonb
   WHERE allowed_actions ? 'request_task_creation' AND NOT (allowed_actions ? 'request_task_status_change');
+-- Sales email outreach: lead replies and owner-directed prospect outreach
+-- both send through owner-approved send_email proposals. The permission and
+-- the sales memory scope are what let Sales runs propose them; recording and
+-- dispatch still re-check lead eligibility and opt-outs on their own.
+UPDATE agents SET allowed_actions=allowed_actions || '["request_email_outreach"]'::jsonb
+  WHERE LOWER(name)='sales' AND NOT (allowed_actions ? 'request_email_outreach');
+UPDATE agents SET memory_scope=memory_scope || '["sales"]'::jsonb
+  WHERE LOWER(name)='sales' AND NOT (memory_scope ? 'sales');
 
 WITH reporting(child_name,parent_name) AS (VALUES
   ('COO','CEO'),('CTO','CEO'),('Engineer','CTO'),('QA','CTO'),('DevOps','CTO'),
