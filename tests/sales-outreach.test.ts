@@ -55,6 +55,23 @@ test("the prospect branch returns before the Gmail path's first-response queuein
   assert.ok(firstResponseAt > gmailInsertAt, "first-response queueing stays on the Gmail path only");
 });
 
+test("recording accepts owner-directed sales proposals, not just Gmail workflow runs", () => {
+  const actions = read("../lib/ai/actions.ts");
+  // Owner direction is read from the run's source: a typed command or an
+  // approved plan. Scheduled and autonomous runs never qualify.
+  assert.match(actions, /const ownerDirected = run\.input\?\.source === "owner_command" \|\| run\.input\?\.source === "owner_plan";/);
+  // A lead proposal records for a sales workflow, or for an owner-directed
+  // run whose proposal carries a valid prospect email.
+  assert.ok(actions.includes("(ownerDirected && /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(prospectEmail))"), "owner-directed prospect gate");
+  // An email proposal records for the sales workflows or an owner-directed
+  // run, with the grant, the sales scope and the postal address still required.
+  assert.match(actions, /!\(workflowCategory === "sales" \|\| workflowCategory === "sales_followup" \|\| ownerDirected\)/);
+  assert.match(actions, /!run\.allowed_actions\.includes\("request_email_outreach"\)/);
+  // An owner-directed send has no workflow context; the follow-up handling
+  // must tolerate that instead of dereferencing an absent context.
+  assert.match(actions, /const context = \(workflowContext && typeof workflowContext === "object" \? workflowContext : \{\}\) as Record<string, unknown>;/);
+});
+
 test("the router teaches the prospect fields and keeps send_email behind the outreach grant", () => {
   const router = read("../lib/ai/router.ts");
   assert.match(router, /includes\("request_email_outreach"\) && task\.agent_name\?\.toLowerCase\(\) === "sales" && Array\.isArray\(\(memory as AgentMemory\)\.sales_opportunities\) \? \["send_email"\]/);

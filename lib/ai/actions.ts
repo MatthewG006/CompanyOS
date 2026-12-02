@@ -45,13 +45,22 @@ export async function recordAgentProposals(client: PoolClient, runId: string, re
     const tool = getAgentTool(proposal.type);
     if (!tool || !run.allowed_actions.includes(tool.permission)) continue;
     const workflowContext = run.input?.workflow_context;
+    const workflowCategory = workflowContext && typeof workflowContext === "object"
+      ? String((workflowContext as Record<string, unknown>).category ?? "") : "";
+    // Owner-directed runs — a command the owner typed, or a plan the owner
+    // approved — are the other legitimate origin for sales outreach: the
+    // owner is directing the work personally, so a Gmail workflow context
+    // is not the only path in. Scheduled and autonomous runs never qualify.
+    const ownerDirected = run.input?.source === "owner_command" || run.input?.source === "owner_plan";
+    const prospectEmail = typeof (proposal as Record<string, unknown>).contact_email === "string"
+      ? String((proposal as Record<string, unknown>).contact_email).trim().toLowerCase() : "";
     if (tool.actionType === "record_income" && (run.agent_name?.toLowerCase() !== "finance" || !workflowContext || typeof workflowContext !== "object" || (workflowContext as Record<string, unknown>).category !== "billing")) continue;
-    if (tool.actionType === "create_sales_lead" && (run.agent_name?.toLowerCase() !== "sales" || !workflowContext || typeof workflowContext !== "object" || (workflowContext as Record<string, unknown>).category !== "sales")) continue;
+    if (tool.actionType === "create_sales_lead" && (run.agent_name?.toLowerCase() !== "sales"
+      || !(workflowCategory === "sales" || (ownerDirected && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(prospectEmail))))) continue;
     if (tool.actionType === "send_email" && (run.agent_name?.toLowerCase() !== "sales"
       || !run.allowed_actions.includes("request_email_outreach")
       || !Array.isArray(run.memory_scope) || !run.memory_scope.includes("sales")
-      || !workflowContext || typeof workflowContext !== "object"
-      || !["sales", "sales_followup"].includes(String((workflowContext as Record<string, unknown>).category))
+      || !(workflowCategory === "sales" || workflowCategory === "sales_followup" || ownerDirected)
       || !process.env.COMPANYOS_POSTAL_ADDRESS?.trim())) continue;
     if (tool.actionType === "update_support_case" && (run.agent_name?.toLowerCase() !== "support"
       || !Array.isArray(run.memory_scope) || !run.memory_scope.includes("support")
@@ -73,7 +82,7 @@ export async function recordAgentProposals(client: PoolClient, runId: string, re
     if (result.rowCount) {
       if (tool.actionType === "send_email") {
         const payload = tool.approvalPayload(request);
-        const context = workflowContext as Record<string, unknown>;
+        const context = (workflowContext && typeof workflowContext === "object" ? workflowContext : {}) as Record<string, unknown>;
         const followupLeadId = context.category === "sales_followup" && typeof context.sales_lead_id === "string"
           && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(context.sales_lead_id)
           ? context.sales_lead_id : null;
