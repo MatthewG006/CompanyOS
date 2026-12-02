@@ -93,6 +93,15 @@ test("the DB worker mirrors both sales proposal types (command-bar runs never re
   assert.match(worker, /DELETE FROM approvals WHERE id=\$1/);
 });
 
+test("queued runs load the agent's scoped memory so scope-gated types can be permitted", () => {
+  const queue = read("../lib/ai/queue-task-run.ts");
+  assert.match(queue, /import \{ loadAgentMemory \} from "@\/lib\/ai\/memory";/);
+  assert.match(queue, /let memory: AgentMemory = await loadAgentMemory\(args\.projectId, agent\.memory_scope, args\.taskId\);/);
+  // WordPress context and the brand kit still layer on top of the snapshot.
+  assert.match(queue, /memory = \{ \.\.\.memory, wordpress \};/);
+  assert.match(queue, /memory = \{ \.\.\.memory, brand_kit: brandKit \};/);
+});
+
 test("the router teaches the prospect fields and keeps send_email behind the outreach grant", () => {
   const router = read("../lib/ai/router.ts");
   assert.match(router, /includes\("request_email_outreach"\) && task\.agent_name\?\.toLowerCase\(\) === "sales" && Array\.isArray\(\(memory as AgentMemory\)\.sales_opportunities\) \? \["send_email"\]/);

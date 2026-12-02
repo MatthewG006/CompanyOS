@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import { buildTaskPrompt, type AgentMemory } from "@/lib/ai/router";
 import { loadProjectBrandKit } from "@/lib/ai/brand-kit-context";
+import { loadAgentMemory } from "@/lib/ai/memory";
 import { loadWordPressRunContext } from "@/lib/ai/wordpress-context";
 
 /**
@@ -68,10 +69,14 @@ export async function queueTaskExecution(
   // page index — and the current content of any page the task names —
   // as bounded run memory, so a fix task edits the real page instead of
   // declining or replacing blind. The loader never fails the queue.
-  let memory: AgentMemory = {};
+  // Queued runs carry the agent's scoped Company Brain memory — the same
+  // snapshot the app-side run routes load. Without it the prompt's brain
+  // context is empty and scope-gated proposal types (send_email needs
+  // sales_opportunities) can never be permitted for worker runs at all.
+  let memory: AgentMemory = await loadAgentMemory(args.projectId, agent.memory_scope, args.taskId);
   if (agent.allowed_actions.includes("request_wordpress_manage")) {
     const wordpress = await loadWordPressRunContext(args.title);
-    if (wordpress) memory = { wordpress };
+    if (wordpress) memory = { ...memory, wordpress };
   }
   // Every queued run also carries the task's project brand kit — the
   // business's services, service area and identity — so agents work
