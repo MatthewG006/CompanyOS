@@ -110,6 +110,8 @@ export const PLANNER_INSTRUCTIONS = [
   "",
   `Rules: at most ${MAX_PLAN_TASKS} tasks, in the order they should be created. Use only the agent and project names from the context below, spelled exactly. Each task's instructions must be complete on their own: the agent sees the task and its standing playbook, not this conversation. Follow each agent's playbook — it is the owner's standing brief for that role. If the request is a question or anything that is not a request for work, return {"tasks":[]}.`,
   "",
+  "Website intent: plan a WordPress task ONLY when the request itself asks to change the website. Never invent website or publish tasks from a request that merely lists web services (for example \"HOA websites\" or \"graphic design\") as business context. Assessing or qualifying a prospect's website is Sales work, not an Engineer publish.",
+  "",
   WORDPRESS_EXPANSION_RULES,
 ].join("\n");
 
@@ -218,6 +220,30 @@ function isWordPressText(text: string): boolean {
     lower.includes("landing page") ||
     lower.includes("web page")
   );
+}
+
+/**
+ * The verbs that make a task website *work* — a request to change the
+ * site, as opposed to text that merely mentions the website, a page,
+ * or a web service the business sells. Assessing, qualifying, or
+ * confirming something about a website carries none of these.
+ * (Stems, so the common inflections — update/updates/updated/
+ * updating, publish/publishes/published — all match.)
+ */
+const WEBSITE_CHANGE_VERB =
+  /\b(?:add|build|chang|creat|delet|edit|fix|improv|insert|mov|optimiz|post|publish|redesign|remov|replac|revis|rewrit|updat|upload)(?:e|es|s|ed|ing)?\b/i;
+
+/**
+ * Whether a task's own text asks to change the website: a change verb
+ * AND a target — a page resolved from the task text itself (an
+ * explicit page_id it carries included) or an explicit WordPress /
+ * website mention in the task text. The owner's command is never
+ * consulted: it carries business context (service names, page names)
+ * that is not, by itself, website work.
+ */
+function hasWebsiteChangeIntent(text: string, page: PlannerPage | null): boolean {
+  if (!WEBSITE_CHANGE_VERB.test(text)) return false;
+  return page !== null || isWordPressText(text);
 }
 
 type Expansion = {
@@ -331,8 +357,17 @@ export function validatePlan(raw: unknown, context: PlannerContext, command: str
     }
 
     const text = `${title} ${instructions}`;
-    const page = resolvePlanPage(`${text} ${command}`, context.pages);
-    if (page || isWordPressText(text)) {
+    // The expansion is gated on the task's OWN text (see
+    // hasWebsiteChangeIntent). The owner's command used to be searched
+    // for a page too — and twice on 2026-12-01 its business context
+    // glued unrelated Sales work onto live pages: a confirmation
+    // listing services ("HOA websites", "graphic design") expanded
+    // into Engineer publishes, and a prospect-qualification task
+    // resolved to the Contact page (page_id 101) because the command
+    // mentioned one. A page named only in the command no longer
+    // resolves, and a task with no website-change verb never expands.
+    const page = resolvePlanPage(text, context.pages);
+    if (hasWebsiteChangeIntent(text, page)) {
       if (project && websiteProject && project.id !== websiteProject.id) {
         return { ok: false, error: `${label} is WordPress work but names ${project.name}; the website belongs to ${websiteProject.name}.` };
       }
@@ -365,11 +400,22 @@ export function validatePlan(raw: unknown, context: PlannerContext, command: str
 /** The plan as presented to the owner for approval — in the panel,
  *  and as the spoken summary. States the gate plainly: nothing exists
  *  until the owner confirms with the explicit phrase. */
+/**
+ * A planned task that will touch the live website — it carries a
+ * resolved page_id or the WordPress expansion's publish rules — is
+ * flagged in the presented plan, so a publish can never slip past the
+ * owner as just another line item.
+ */
+function isWebsitePublishTask(task: ValidatedPlanTask): boolean {
+  return task.pageId !== null || task.instructions.includes("WordPress expansion (added by the CompanyOS planner");
+}
+
 export function formatPlanMessage(command: string, tasks: ValidatedPlanTask[]): string {
   const lines = [
     `I expanded "${command}" into a plan of ${tasks.length} task${tasks.length === 1 ? "" : "s"}. Nothing is created yet — review it, then say "yes, approve it" to create the tasks in order, or "yes, reject it" to discard the plan.`,
     ...tasks.map(
-      (task, index) => `${index + 1}. [${task.agentName}${task.projectName ? ` · ${task.projectName}` : ""}] ${task.title}`,
+      (task, index) =>
+        `${index + 1}. [${task.agentName}${task.projectName ? ` · ${task.projectName}` : ""}] ${task.title}${isWebsitePublishTask(task) ? " ⚠ WEBSITE PUBLISH" : ""}`,
     ),
   ];
   return lines.join("\n");
