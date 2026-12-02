@@ -337,6 +337,128 @@ test("the assistant panel polls plans and gates creation on the explicit phrases
   assert.match(panel, /confirmation \? await handleConfirmationReply\(text\) : await routeMessage\(text\)/);
 });
 
+test("planner instructions forbid inventing website tasks from a service list", () => {
+  const payload = buildPlannerPayload("Confirm the services we offer", CONTEXT) as { instructions: string };
+  assert.match(payload.instructions, /Never invent website or publish tasks/);
+  assert.match(payload.instructions, /qualifying a prospect's website is Sales work/);
+});
+
+// ---------------------------------------------------------------------------
+// Fix item 6 (2026-12-02): the WordPress expansion is gated on the
+// task's own website-change intent. The owner's command is business
+// context — a page or service named only there must never resolve a
+// page or trigger an expansion. Both regression shapes are the real
+// 2026-12-01 incidents, caught then only by a human read.
+// ---------------------------------------------------------------------------
+
+const SITE_PAGES = [
+  { id: 6, slug: "home", title: "Home" },
+  { id: 101, slug: "contact", title: "Contact" },
+  { id: 2081, slug: "hoa-websites", title: "HOA Websites" },
+  { id: 2185, slug: "graphic-design", title: "Graphic Design" },
+  { id: 2220, slug: "tired-of-ai-graphics", title: "Tired of AI?" },
+];
+const SITE_CONTEXT: PlannerContext = { projects: PROJECTS, agents: AGENTS, pages: SITE_PAGES };
+
+test("incident 1: a Sales confirmation listing services expands into no publish task", () => {
+  // 2026-12-01: this confirmation merely listed the services —
+  // including "HOA websites" — and the plan came back with Engineer
+  // tasks to publish the prospect list onto the live Graphic Design
+  // page, because the page resolved out of the owner's command text.
+  const command =
+    "Confirm the prospect list and that the services we pitch are current: HOA websites, graphic design, and the 90-day marketing plan.";
+  const rawPlan = {
+    tasks: [
+      {
+        agent: "Sales",
+        project: "Sky Mountain Graphics",
+        title: "Confirm the prospect list for this week",
+        instructions:
+          "Confirm the qualified prospects and that the services we pitch are current: HOA websites, graphic design, and the 90-day marketing plan. Report back any corrections.",
+      },
+      {
+        agent: "Sales",
+        project: "Sky Mountain Graphics",
+        title: "Confirm first-contact angles",
+        instructions: "Confirm the first-contact angle for each prospect against the services we offer. Report anything that looks off.",
+      },
+    ],
+  };
+  const result = validatePlan(rawPlan, SITE_CONTEXT, command);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.tasks.length, 2);
+  for (const task of result.tasks) {
+    assert.equal(task.agentName, "Sales");
+    assert.equal(task.pageId, null);
+    assert.doesNotMatch(task.title, /page_id/);
+    assert.doesNotMatch(task.instructions, /WordPress expansion/);
+    assert.doesNotMatch(task.instructions, /Scope lock/);
+  }
+  // And nothing in the presented plan is flagged as a website publish.
+  assert.doesNotMatch(formatPlanMessage(command, result.tasks), /WEBSITE PUBLISH/);
+});
+
+test("incident 2: a qualify task about website quality does not glue to the Contact page", () => {
+  // 2026-12-01: the qualify command mentioned a contact page and the
+  // plan came back attached to page_id 101 with the businesses
+  // unnamed. Assessing a website is not changing it: no change verb,
+  // no expansion, no page — even though "contact page" appears in
+  // both the command and the task text.
+  const command = "Qualify these four businesses — check their website quality and gaps, and whether each has a contact page.";
+  const rawPlan = {
+    tasks: [
+      {
+        agent: "Sales",
+        project: "Sky Mountain Graphics",
+        title: "Qualify the four prospect websites",
+        instructions:
+          "Assess each business's website quality and gaps: check whether the site loads, whether a contact page exists, and note the gaps in each site. Do not contact anyone.",
+      },
+    ],
+  };
+  const result = validatePlan(rawPlan, SITE_CONTEXT, command);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.tasks.length, 1);
+  const task = result.tasks[0];
+  assert.equal(task.agentName, "Sales");
+  assert.equal(task.pageId, null);
+  assert.doesNotMatch(task.instructions, /WordPress expansion/);
+  assert.doesNotMatch(task.instructions, /Scope lock/);
+});
+
+test("positive control: a genuine page update still expands, and the plan flags it", () => {
+  const command = "Please update the HOA page with the new maintenance pricing.";
+  const rawPlan = {
+    tasks: [
+      {
+        agent: "Engineer",
+        project: "Sky Mountain Graphics",
+        title: "Update the HOA Websites page pricing",
+        instructions: "Update the maintenance pricing on the HOA Websites page to the new yearly figures.",
+      },
+    ],
+  };
+  const result = validatePlan(rawPlan, SITE_CONTEXT, command);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const task = result.tasks[0];
+  assert.equal(task.pageId, 2081);
+  assert.match(task.title, /\(page_id 2081\)/);
+  assert.match(task.instructions, /WordPress expansion/);
+  assert.match(task.instructions, /Scope lock/);
+  // The presented plan flags the publish so it stands out pre-approval.
+  assert.match(formatPlanMessage(command, result.tasks), /⚠ WEBSITE PUBLISH/);
+});
+
+test("the expansion gate never resolves a page from the owner's command text", async () => {
+  const planner = await read("lib/planner.ts");
+  assert.match(planner, /hasWebsiteChangeIntent\(text, page\)/);
+  assert.match(planner, /resolvePlanPage\(text, context\.pages\)/);
+  assert.doesNotMatch(planner, /resolvePlanPage\(`\$\{text\} \$\{command\}`/);
+});
+
 test("queued plan tasks keep the schedule heading as the default", async () => {
   const queue = await read("lib/ai/queue-task-run.ts");
   assert.match(queue, /instructionsHeading \?\? "Standing instructions for this scheduled task \(from the schedule that created it\):"/);
