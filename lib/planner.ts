@@ -121,18 +121,18 @@ function mentionsName(text: string, name: string): boolean {
 /**
  * Which commands the planner may see:
  * - inferred website tasks (the expansion engine's home ground);
- * - explicit task commands about the website;
+ * - explicit task commands whose assignee resolves to no agent;
  * - commands no rule matched that still plausibly ask for work —
  *   they mention a task, the website, a known project, or a known
  *   agent. Questions and info requests are never eligible: they keep
  *   today's info-branch / Ask behaviour, with no LLM detour.
- * Explicit non-website task commands match the rules cleanly and keep
- * today's immediate task creation.
+ * Explicit task commands with a resolvable assignee match the rules
+ * cleanly and keep today's immediate task creation, website topics
+ * included: the owner already named the agent and wrote the brief.
  */
 export function isPlannerEligible(command: string, projects: PlannerProject[], agents: PlannerAgent[]): boolean {
   const trimmed = command.trim();
   if (!trimmed) return false;
-  if (isInferredWebsiteTaskCommand(trimmed)) return true;
   if (isExplicitTaskCommand(trimmed)) {
     // An explicit command naming an assignee that resolves to no agent
     // name or role ("Create task for sales manager: …" before roles
@@ -141,8 +141,15 @@ export function isPlannerEligible(command: string, projects: PlannerProject[], a
     // instead; if planning is unavailable the route explains why no
     // task was created.
     if (unmatchedExplicitAssignee(trimmed, agents)) return true;
-    return hasWebsiteTopic(trimmed);
+    // A resolvable assignee makes the command fully specified by the
+    // owner — agent plus the whole brief in the text — so it creates
+    // its task immediately, even when the work is about the website.
+    // (2026-12-02: three fully specified Engineer section commands
+    // detoured to the planner, their plan jobs expired, and no task
+    // or approval was ever created.)
+    return false;
   }
+  if (isInferredWebsiteTaskCommand(trimmed)) return true;
   if (isQuestionFormCommand(trimmed)) return false;
   if (/\btask\b/i.test(trimmed)) return true;
   if (hasWebsiteTopic(trimmed)) return true;
