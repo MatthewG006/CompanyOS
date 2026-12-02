@@ -1087,6 +1087,31 @@ if (useDatabaseMode) {
                       proposalCount += 1;
                     }
                   }
+                  // Mirror draftTextMessageTool in lib/ai/tool-registry.ts:
+                  // a copy-only text draft for phone-only prospects. Only
+                  // the Sales agent holding request_text_draft may propose
+                  // one; approving only keeps the draft on record — nothing
+                  // is ever sent to a phone number.
+                  const canDraftText = task.agent_name?.toLowerCase() === "sales"
+                    && Array.isArray(task.agent_allowed_actions) && task.agent_allowed_actions.includes("request_text_draft");
+                  if (canDraftText && task.project_id) {
+                    for (const [idx, prop] of parsed.proposed_actions.slice(0, 5).entries()) {
+                      if (prop?.type !== "draft_text_message") continue;
+                      const reason = boundedText(prop.reason, 500);
+                      const businessName = boundedText(prop.business_name, 160);
+                      const phone = boundedText(prop.phone, 40);
+                      const messageBody = boundedText(prop.body, 1000);
+                      if (businessName.length < 3 || messageBody.length < 20 || reason.length < 8) continue;
+                      if (!/^[+()\-.\s\d]{7,40}$/.test(phone) || (phone.match(/\d/g) ?? []).length < 7) continue;
+                      await pool.query(
+                        `INSERT INTO approvals (project_id,requested_by,action,risk_level,reason,agent_run_id,agent_id,action_type,proposal_index,payload)
+                         VALUES ($1,$2,$3,'high',$4,$5,$6,'draft_text_message',$7,$8::jsonb)
+                         ON CONFLICT (agent_run_id,proposal_index) WHERE agent_run_id IS NOT NULL AND proposal_index IS NOT NULL DO NOTHING`,
+                        [task.project_id, task.agent_name ?? "Agent", `Text draft for ${businessName} (${phone}) — copy only, never sent · for: ${task.title}`, reason, claimed.id, task.agent_id, idx, JSON.stringify({ business_name: businessName, phone, body: messageBody })],
+                      );
+                      proposalCount += 1;
+                    }
+                  }
                   // Mirror sendEmailTool in lib/ai/tool-registry.ts and
                   // the recording gate in lib/ai/actions.ts: only the
                   // Sales agent holding request_email_outreach and the

@@ -9,7 +9,7 @@ test("Sales is granted email outreach in the schema, the seed, and the demo data
   assert.match(schema, /UPDATE agents SET allowed_actions=allowed_actions \|\| '\["request_email_outreach"\]'::jsonb\s*WHERE LOWER\(name\)='sales' AND NOT \(allowed_actions \? 'request_email_outreach'\)/);
   assert.match(schema, /UPDATE agents SET memory_scope=memory_scope \|\| '\["sales"\]'::jsonb\s*WHERE LOWER\(name\)='sales' AND NOT \(memory_scope \? 'sales'\)/);
   const seed = read("../scripts/seed.mjs");
-  assert.match(seed, /row\[0\] === "Sales" \? \["request_sales_lead", "request_email_outreach"\]/);
+  assert.match(seed, /row\[0\] === "Sales" \? \["request_sales_lead", "request_email_outreach", "request_text_draft"\]/);
   assert.match(seed, /row\[0\] === "Sales" \? \["project", "tasks", "systems", "sales"\]/);
   const data = read("../lib/data.ts");
   assert.match(data, /name: "Sales"[\s\S]*?allowed_actions: \[[^\]]*"request_email_outreach"[^\]]*\]/);

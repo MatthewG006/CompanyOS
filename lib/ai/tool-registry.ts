@@ -37,6 +37,9 @@ type AgentActionRequest = {
   contactOrganization?: string;
   contactEmail?: string;
   outreachAngle?: string;
+  businessName?: string;
+  phone?: string;
+  messageBody?: string;
   recipient?: string;
   subject?: string;
   body?: string;
@@ -586,6 +589,45 @@ const sendEmailTool: AgentTool = {
     await client.query(`UPDATE outbound_messages SET status='sent',provider_message_id=$2,provider_thread_id=$3,sent_at=NOW(),last_error=NULL WHERE id=$1`, [message.id, sent.id, sent.threadId]);
     await client.query(`INSERT INTO events (project_id,source,event_type,title,severity,payload) VALUES ($1,'sales','sales_email_sent','Approved sales email sent','info',$2::jsonb)`, [projectId, JSON.stringify({ outbound_message_id: message.id, contact_id: message.contact_id, agent_run_id: runId })]);
     return message.id;
+  },
+};
+
+const draftTextMessageTool: AgentTool = {
+  actionType: "draft_text_message",
+  permission: "request_text_draft",
+  parseProposal(value) {
+    const reason = boundedText(value.reason, 500);
+    const businessName = boundedText(value.business_name, 160);
+    const phone = boundedText(value.phone, 40);
+    const messageBody = boundedText(value.body, 1000);
+    if (value.type !== "draft_text_message" || businessName.length < 3 || messageBody.length < 20 || reason.length < 8) return null;
+    // A text draft exists only for a prospect reachable by phone; the
+    // number must look dialable.
+    if (!/^[+()\-.\s\d]{7,40}$/.test(phone) || (phone.match(/\d/g) ?? []).length < 7) return null;
+    return { reason, businessName, phone, messageBody };
+  },
+  approvalPayload(value) {
+    return { business_name: value.businessName, phone: value.phone, body: value.messageBody };
+  },
+  approvalLabel(value) {
+    return `Text draft for ${value.businessName} (${value.phone}) — copy only, never sent`;
+  },
+  async execute(client, projectId, agentId, rawPayload, runId) {
+    const payload = rawPayload && typeof rawPayload === "object" ? rawPayload as Record<string, unknown> : {};
+    const businessName = boundedText(payload.business_name, 160);
+    const phone = boundedText(payload.phone, 40);
+    const messageBody = boundedText(payload.body, 1000);
+    if (businessName.length < 3 || messageBody.length < 20 || !projectId) throw new Error("The approved text draft proposal is invalid.");
+    // Draft-only by construction: approving keeps the draft on record and
+    // nothing is transmitted — there is no texting send path, and the
+    // owner copies the text and sends it from his own phone if he
+    // chooses. The event payload keeps the draft retrievable.
+    const event = await client.query<{ id: string }>(
+      `INSERT INTO events (source,event_type,title,severity,project_id,payload)
+       VALUES ('sales-pipeline','text_draft_kept','Owner kept a copy-only text draft','info',$1,$2::jsonb) RETURNING id`,
+      [projectId, JSON.stringify({ business_name: businessName, phone, body: messageBody, agent_run_id: runId, agent_id: agentId })],
+    );
+    return event.rows[0].id;
   },
 };
 
@@ -1217,6 +1259,7 @@ const registry = new Map<string, AgentTool>([
   [recordIncomeTool.actionType, recordIncomeTool],
   [createSalesLeadTool.actionType, createSalesLeadTool],
   [sendEmailTool.actionType, sendEmailTool],
+  [draftTextMessageTool.actionType, draftTextMessageTool],
   [publishWordPressPostTool.actionType, publishWordPressPostTool],
   [publishWordPressPageTool.actionType, publishWordPressPageTool],
   [uploadWordPressMediaTool.actionType, uploadWordPressMediaTool],

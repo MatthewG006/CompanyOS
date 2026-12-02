@@ -79,7 +79,7 @@ export async function PATCH(request: Request) {
     if (!decision) return NextResponse.json({ error: "Pending approval not found." }, { status: 404 });
     if ("forbidden" in decision) return NextResponse.json({ error: "The agent is no longer permitted to request this action." }, { status: 403 });
     if ("unsupported" in decision) return NextResponse.json({ error: "No registered handler exists for this approval action." }, { status: 409 });
-    return NextResponse.json({ ok: true, id, status, ...(decision.actionType === "record_income" ? { financial_transaction_id: decision.affectedEntityId } : decision.actionType === "create_sales_lead" ? { sales_lead_id: decision.affectedEntityId } : decision.actionType === "update_support_case" ? { support_case_id: decision.affectedEntityId } : decision.actionType === "send_email" ? { outbound_message_id: decision.affectedEntityId, delivery_status: "queued" } : { affected_task_id: decision.affectedEntityId }) });
+    return NextResponse.json({ ok: true, id, status, ...(decision.actionType === "record_income" ? { financial_transaction_id: decision.affectedEntityId } : decision.actionType === "create_sales_lead" ? { sales_lead_id: decision.affectedEntityId } : decision.actionType === "update_support_case" ? { support_case_id: decision.affectedEntityId } : decision.actionType === "send_email" ? { outbound_message_id: decision.affectedEntityId, delivery_status: "queued" } : decision.actionType === "draft_text_message" ? { text_draft_id: decision.affectedEntityId } : { affected_task_id: decision.affectedEntityId }) });
   } catch (error) {
     return apiErrorFrom(error, "Invalid request.", 400);
   }
