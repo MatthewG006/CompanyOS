@@ -66,7 +66,7 @@ for (const row of agents) {
     // the owner approves before the worker generates anything.
     "request_image_generation",
     ...(row[0] === "Finance" ? ["request_financial_entry"] : []),
-    ...(row[0] === "Sales" ? ["request_sales_lead", "request_email_outreach"] : []),
+    ...(row[0] === "Sales" ? ["request_sales_lead", "request_email_outreach", "request_text_draft"] : []),
     ...(["Engineer", "Designer", "Graphics", "Marketing"].includes(row[0]) ? ["request_wordpress_publish"] : []),
     ...(["Engineer", "Designer", "Graphics", "Marketing"].includes(row[0]) ? ["request_wordpress_manage"] : []),
     ...(row[0] === "Marketing" ? ["request_content_item"] : []),

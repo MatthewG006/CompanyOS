@@ -68,6 +68,11 @@ UPDATE agents SET allowed_actions=allowed_actions || '["request_email_outreach"]
   WHERE LOWER(name)='sales' AND NOT (allowed_actions ? 'request_email_outreach');
 UPDATE agents SET memory_scope=memory_scope || '["sales"]'::jsonb
   WHERE LOWER(name)='sales' AND NOT (memory_scope ? 'sales');
+-- Sales text drafts: a qualified prospect with a phone number but no
+-- public email gets a copy-only text draft proposal. Approving one only
+-- keeps the draft on record; nothing is ever sent to a phone number.
+UPDATE agents SET allowed_actions=allowed_actions || '["request_text_draft"]'::jsonb
+  WHERE LOWER(name)='sales' AND NOT (allowed_actions ? 'request_text_draft');
 
 WITH reporting(child_name,parent_name) AS (VALUES
   ('COO','CEO'),('CTO','CEO'),('Engineer','CTO'),('QA','CTO'),('DevOps','CTO'),
