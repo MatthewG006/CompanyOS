@@ -91,6 +91,21 @@ test("eligibility: an explicit command naming an unresolvable assignee goes to t
   assert.equal(isPlannerEligible("Create task for sales manager: Build a prospecting workflow", PROJECTS, titledAgents), false);
 });
 
+test("eligibility: an explicit command with a resolvable assignee never detours, website topic or not", () => {
+  // 2026-12-02: fully specified Engineer section commands containing
+  // "WordPress" detoured to the planner, their plan jobs expired, and
+  // no task or approval was ever created. The owner named the agent
+  // and wrote the whole brief — immediate creation is the contract.
+  assert.equal(
+    isPlannerEligible("Create task for Engineer: Add a section to the Graphic Design page (page_id 2185) and propose one publish_wordpress_page with the complete page", PROJECTS, AGENTS),
+    false,
+  );
+  assert.equal(
+    isPlannerEligible("Create task for Engineer: Update the WordPress homepage hero", PROJECTS, AGENTS),
+    false,
+  );
+});
+
 test("payload: the planner receives the command, playbooks, projects and the page index", () => {
   const payload = buildPlannerPayload(ACCEPTANCE_COMMAND, CONTEXT) as {
     command: string;
