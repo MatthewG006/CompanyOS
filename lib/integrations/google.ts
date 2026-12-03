@@ -1,5 +1,6 @@
 import { query } from "../db";
 import { enrichCalendarRecord, enrichGmailRecord, inferProjectSlug } from "../intelligence";
+import { handleLeadReply } from "../workflows/lead-replies";
 import { decryptSecret, encryptSecret } from "../secrets";
 import { fetchJson } from "./http";
 import { upsertExternalRecord } from "./records";
@@ -262,6 +263,16 @@ export async function syncGmail() {
           await query(`INSERT INTO events (source,event_type,title,severity,payload) VALUES ('communications','email_opt_out_received','Email opt-out detected','warning',$1::jsonb)`, [JSON.stringify({ contact_id: contactId, gmail_message_id: message.id })]);
         }
       }
+      // A reply on a sent outreach thread is lead news, not just mail:
+      // flag it for the owner and stop that lead's follow-up clock.
+      await handleLeadReply({
+        gmailMessageId: message.id,
+        threadId: message.threadId ?? null,
+        senderEmail: sender,
+        subject,
+        snippet: message.snippet ?? "",
+        occurredAt,
+      });
       await enrichGmailRecord({ externalId: message.id, subject, snippet: message.snippet ?? "", from, occurredAt, unread });
       seen += 1;
     }
