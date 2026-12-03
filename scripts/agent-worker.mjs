@@ -39,6 +39,21 @@ function boundedText(value, limit) {
   }).join("").trim().slice(0, limit);
 }
 
+// A finished run must close its task. The schedule tick skips any schedule
+// whose latest task is still open (todo/in_progress), so a run that reaches
+// a terminal state (completed/failed) without closing its task silently
+// blocks that schedule from ever firing again. Only open tasks are closed:
+// a task already resolved by hand (done/completed or any other state) is
+// left untouched. tests/schedule-task-close.test.ts pins this helper and
+// its call sites.
+async function closeTaskForFinishedRun(pool, taskId) {
+  if (!taskId) return;
+  await pool.query(
+    "UPDATE tasks SET status='completed',updated_at=NOW() WHERE id=$1 AND status IN ('todo','in_progress')",
+    [taskId],
+  );
+}
+
 let stopping = false;
 process.on("SIGINT", () => { stopping = true; });
 process.on("SIGTERM", () => { stopping = true; });
@@ -477,6 +492,7 @@ async function executeImageGenerationRun(pool, claimed, task, spec) {
       [claimed.id, "imagegen CLI · GPT Image", summary.slice(0, 500), JSON.stringify({ text: summary, image_urls: urls, image_generation: spec })],
     );
     await pool.query("UPDATE workflow_dispatches SET status='completed' WHERE agent_run_id=$1", [claimed.id]);
+    await closeTaskForFinishedRun(pool, task.id);
     await pool.query(
       "INSERT INTO events (source,event_type,title,severity,payload) VALUES ('agent-worker','image_generation_completed',$1,'info',$2::jsonb)",
       [`Image generation completed on VM: ${task.title}`, JSON.stringify({ run_id: claimed.id, task_id: task.id, image_urls: urls, content_item_id: spec.contentItemId })],
@@ -489,6 +505,7 @@ async function executeImageGenerationRun(pool, claimed, task, spec) {
       [claimed.id, err.message.slice(0, 400)],
     );
     await pool.query("UPDATE workflow_dispatches SET status='failed' WHERE agent_run_id=$1", [claimed.id]);
+    await closeTaskForFinishedRun(pool, task.id);
   }
 }
 
@@ -507,6 +524,7 @@ async function executeWorkerRepairRun(pool, claimed, task, spec) {
       [claimed.id, status, summary.slice(0, 500), JSON.stringify({ text: summary, worker_repair: spec }), status === "failed" ? summary.slice(0, 500) : null],
     );
     await pool.query("UPDATE workflow_dispatches SET status=$2 WHERE agent_run_id=$1", [claimed.id, status]);
+    await closeTaskForFinishedRun(pool, task.id);
     await pool.query(
       "INSERT INTO events (source,event_type,title,severity,payload) VALUES ('agent-worker','worker_repair_executed',$1,$2,$3::jsonb)",
       [`Worker repair ${spec.action} ${status === "completed" ? "executed" : "failed"}: ${task.title}`, status === "completed" ? "info" : "warning", JSON.stringify({ run_id: claimed.id, task_id: task.id, worker_repair: spec })],
@@ -655,7 +673,11 @@ if (useDatabaseMode) {
           `WITH expired AS (
              UPDATE agent_runs SET status='failed',error='Worker lease expired.',summary='Worker lease expired.',completed_at=NOW()
              WHERE status='running' AND summary='Worker running on VM.' AND started_at < NOW()-INTERVAL '5 minutes'
-             RETURNING id
+             RETURNING id, task_id
+           ),
+           closed AS (
+             UPDATE tasks SET status='completed',updated_at=NOW()
+             WHERE id IN (SELECT task_id FROM expired) AND status IN ('todo','in_progress')
            )
            UPDATE workflow_dispatches SET status='failed' WHERE agent_run_id IN (SELECT id FROM expired)`,
         );
@@ -703,6 +725,7 @@ if (useDatabaseMode) {
             "UPDATE agent_runs SET status='failed',error='Queued task is missing, complete, or unassigned.',summary='Task could not start.',completed_at=NOW() WHERE id=$1",
             [claimed.id],
           );
+          await closeTaskForFinishedRun(pool, claimed.task_id);
           console.log(`[Worker] Run ${claimed.id} failed: task missing or complete.`);
         } else if (repairSpec) {
           // Worker repair (the mechanic's channel): this run exists only
@@ -740,6 +763,7 @@ if (useDatabaseMode) {
               [claimed.id, execResult.model, execResult.text.slice(0, 500), JSON.stringify({ text: execResult.text })],
             );
             await pool.query("UPDATE workflow_dispatches SET status='completed' WHERE agent_run_id=$1", [claimed.id]);
+            await closeTaskForFinishedRun(pool, task.id);
 
             // Parse and record any proposed actions directly into approvals
             let proposalCount = 0;
@@ -1192,6 +1216,7 @@ if (useDatabaseMode) {
               [claimed.id, execErr.message.slice(0, 400)],
             );
             await pool.query("UPDATE workflow_dispatches SET status='failed' WHERE agent_run_id=$1", [claimed.id]);
+            await closeTaskForFinishedRun(pool, task.id);
           }
         }
       } else {
