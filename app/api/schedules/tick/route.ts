@@ -4,6 +4,7 @@ import { databaseAvailable, query, transaction } from "@/lib/db";
 import { queueTaskExecution } from "@/lib/ai/queue-task-run";
 import { processNextOutboundEmail } from "@/lib/workflows/outbound-email";
 import { dispatchDueSalesFollowups } from "@/lib/workflows/sales-followups";
+import { syncGmailIfStale } from "@/lib/integrations/sync";
 import {
   bodyScheduleSecret,
   nextRunAfter,
@@ -155,6 +156,12 @@ async function processSchedule(scheduleId: string, now: Date): Promise<TickOutco
  * never run in production. Each dispatch is isolated behind its own
  * try/catch: a failure there is reported in the response and must
  * never fail the tick or block schedule processing.
+ *
+ * The tick also keeps Gmail fresh (throttled inside syncGmailIfStale):
+ * the sync is what notices a lead's reply, flags it for the owner and
+ * cancels that lead's pending follow-up. It runs BEFORE the follow-up
+ * sweep below, so a reply that arrived since the last tick stops its
+ * own follow-up in the same tick.
  */
 export async function POST(request: Request) {
   let body: unknown = null;
@@ -184,8 +191,17 @@ export async function POST(request: Request) {
       if (outcome) outcomes.push(outcome);
     }
     // Ancillary dispatch, bounded per tick so one backlog cannot hold
-    // the tick open: up to three queued outbound emails, then one
-    // follow-up sweep. Failures are collected, never thrown.
+    // the tick open: a throttled Gmail sync, up to three queued outbound
+    // emails, then one follow-up sweep. Failures are collected, never
+    // thrown.
+    let gmailSyncSeen: number | undefined;
+    let gmailSyncError: string | undefined;
+    try {
+      const synced = await syncGmailIfStale();
+      if (synced) gmailSyncSeen = synced.seen;
+    } catch (error) {
+      gmailSyncError = error instanceof Error ? error.message.slice(0, 300) : "Gmail sync failed.";
+    }
     let outboundProcessed = 0;
     let outboundError: string | undefined;
     try {
@@ -210,6 +226,8 @@ export async function POST(request: Request) {
       outcomes,
       outbound_processed: outboundProcessed,
       sales_followups_created: salesFollowupsCreated,
+      ...(gmailSyncSeen !== undefined ? { gmail_sync_seen: gmailSyncSeen } : {}),
+      ...(gmailSyncError ? { gmail_sync_error: gmailSyncError } : {}),
       ...(outboundError ? { outbound_error: outboundError } : {}),
       ...(followupsError ? { followups_error: followupsError } : {}),
     });

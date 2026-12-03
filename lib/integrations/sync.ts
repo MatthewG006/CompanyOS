@@ -1,5 +1,5 @@
 import { query } from "../db";
-import { syncCalendar, syncGmail } from "./google";
+import { googleEmailSendReady, syncCalendar, syncGmail } from "./google";
 import { fetchJson } from "./http";
 import { checkProxmoxManageAccess, getProxmoxNodeStatus, getProxmoxNodes } from "./proxmox";
 import { upsertExternalRecord } from "./records";
@@ -21,6 +21,30 @@ async function failRun(name: string, runId: string, error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
   await query("UPDATE sync_runs SET status='failed',error=$2,completed_at=NOW() WHERE id=$1", [runId, message.slice(0, 1000)]);
   await query("UPDATE integration_connections SET status='error',last_error=$2,updated_at=NOW() WHERE name=$1", [name, message.slice(0, 1000)]);
+}
+
+/**
+ * Run the Gmail sync only when the last finished run is older than
+ * maxAgeMinutes (or none exists), so the schedule tick can keep the inbox
+ * — and with it lead-reply detection — current without re-reading the
+ * whole 30-day window every minute. Returns null when the sync is fresh
+ * enough, already running, or Google is not connected for sending (the
+ * same stored token the reply pipeline depends on).
+ */
+export async function syncGmailIfStale(maxAgeMinutes = 15) {
+  if (!(await googleEmailSendReady().catch(() => false))) return null;
+  const last = await query<{ started_at: string }>(
+    `SELECT started_at::text FROM sync_runs WHERE integration_name='Gmail' AND status<>'running'
+     ORDER BY started_at DESC LIMIT 1`,
+  );
+  const lastAt = last.rows[0]?.started_at ? new Date(last.rows[0].started_at).getTime() : 0;
+  if (Date.now() - lastAt < maxAgeMinutes * 60_000) return null;
+  const running = await query<{ id: string }>(
+    `SELECT id FROM sync_runs WHERE integration_name='Gmail' AND status='running'
+     AND started_at > NOW() - INTERVAL '10 minutes' LIMIT 1`,
+  );
+  if (running.rows[0]) return null;
+  return runTrackedSync("Gmail", syncGmail);
 }
 
 export async function runTrackedSync(name: string, action: () => Promise<SyncResult>) {
