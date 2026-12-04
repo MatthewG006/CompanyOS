@@ -48,6 +48,8 @@ type AgentActionRequest = {
   caption?: string;
   imagePrompt?: string;
   scheduledFor?: string;
+  imageUrl?: string;
+  scheduledAt?: string;
   pageId?: number;
   slug?: string;
   pageStatus?: "draft" | "publish";
@@ -111,6 +113,14 @@ function boundedDate(value: unknown): string {
   if (!match) return "";
   const parsed = new Date(`${match[0]}T12:00:00Z`);
   return Number.isNaN(parsed.getTime()) ? "" : match[0];
+}
+
+function boundedDateTime(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const text = value.trim();
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text)) return "";
+  const parsed = new Date(text);
+  return Number.isNaN(parsed.getTime()) ? "" : parsed.toISOString();
 }
 
 type AgentTool = {
@@ -1249,7 +1259,80 @@ const repairWorkerTool: AgentTool = {
   },
 };
 
+const scheduleContentItemTool: AgentTool = {
+  actionType: "schedule_content_item",
+  permission: "request_content_schedule",
+  parseProposal(value) {
+    const reason = boundedText(value.reason, 500);
+    const contentItemId = typeof value.content_item_id === "string" && UUID_PATTERN.test(value.content_item_id)
+      ? value.content_item_id
+      : "";
+    const imageUrl = boundedText(value.image_url, 1000);
+    const scheduledAt = boundedDateTime(value.scheduled_at);
+    const caption = boundedText(value.caption, 2200);
+    // A schedule proposal that names a content item with a malformed id is
+    // invalid rather than silently unattached: the owner approves the exact
+    // post they see on the card.
+    if (value.content_item_id !== undefined && value.content_item_id !== null && value.content_item_id !== "" && !contentItemId) return null;
+    return value.type === "schedule_content_item" && contentItemId && imageUrl && scheduledAt && reason.length >= 8
+      ? { reason, contentItemId, imageUrl, scheduledAt, ...(caption ? { caption } : {}) }
+      : null;
+  },
+  approvalPayload(value) {
+    return {
+      content_item_id: value.contentItemId,
+      image_url: value.imageUrl,
+      scheduled_at: value.scheduledAt,
+      caption: value.caption ?? "",
+    };
+  },
+  approvalLabel(value) {
+    return `Schedule social post for ${value.scheduledAt}: ${value.imageUrl}`;
+  },
+  async execute(client, projectId, agentId, rawPayload, runId) {
+    const payload = rawPayload && typeof rawPayload === "object" ? rawPayload as Record<string, unknown> : {};
+    const contentItemId = typeof payload.content_item_id === "string" && UUID_PATTERN.test(payload.content_item_id)
+      ? payload.content_item_id
+      : "";
+    const imageUrl = boundedText(payload.image_url, 1000);
+    const scheduledAt = boundedDateTime(payload.scheduled_at);
+    const caption = boundedText(payload.caption, 2200);
+    if (!contentItemId || !imageUrl || !scheduledAt || !projectId) throw new Error("The approved schedule proposal is invalid.");
+    const item = await client.query<{ status: string; image_url: string; image_options: unknown }>(
+      "SELECT status,image_url,image_options FROM content_items WHERE id=$1 AND project_id=$2",
+      [contentItemId, projectId],
+    );
+    if (!item.rowCount) throw new Error("The content item named in the approved schedule proposal no longer exists in this project.");
+    const row = item.rows[0];
+    if (row.status === "published") throw new Error("That content item is already published; it cannot be scheduled again.");
+    // The owner approved one exact picture: it must be one of the images
+    // generated for this item (or the image already chosen for it), never
+    // an arbitrary URL the run supplied.
+    const options = Array.isArray(row.image_options)
+      ? row.image_options.filter((option): option is string => typeof option === "string")
+      : [];
+    if (imageUrl !== row.image_url && !options.includes(imageUrl)) {
+      throw new Error("The approved image is not one of the content item's generated images.");
+    }
+    const updated = await client.query<{ id: string }>(
+      `UPDATE content_items SET image_url=$2, scheduled_at=$3::timestamptz,
+         scheduled_for=($3::timestamptz AT TIME ZONE 'America/New_York')::date,
+         caption=CASE WHEN $4<>'' THEN $4 ELSE caption END,
+         status='scheduled', updated_at=NOW()
+       WHERE id=$1 AND project_id=$5 RETURNING id`,
+      [contentItemId, imageUrl, scheduledAt, caption, projectId],
+    );
+    await client.query(
+      `INSERT INTO events (source,event_type,title,severity,project_id,payload)
+       VALUES ('content-planner','content_item_scheduled','Owner-approved social post scheduled','info',$1,$2::jsonb)`,
+      [projectId, JSON.stringify({ content_item_id: contentItemId, image_url: imageUrl, scheduled_at: scheduledAt, agent_run_id: runId, agent_id: agentId })],
+    );
+    return updated.rows[0].id;
+  },
+};
+
 const registry = new Map<string, AgentTool>([
+  [scheduleContentItemTool.actionType, scheduleContentItemTool],
   [generateImageTool.actionType, generateImageTool],
   [createContentItemTool.actionType, createContentItemTool],
   [createTaskTool.actionType, createTaskTool],

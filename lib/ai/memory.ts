@@ -1,7 +1,7 @@
 import { query } from "@/lib/db";
 import type { AgentMemory } from "@/lib/ai/router";
 
-const supportedScopes = new Set(["project", "tasks", "systems", "sales", "support"]);
+const supportedScopes = new Set(["project", "tasks", "systems", "sales", "support", "content"]);
 
 export async function loadAgentMemory(projectId: string | null, requestedScopes: unknown, taskId: string | null = null): Promise<AgentMemory> {
   if (!projectId) return {};
@@ -53,6 +53,13 @@ export async function loadAgentMemory(projectId: string | null, requestedScopes:
       WHERE l.project_id=$1 AND l.stage IN ('new','qualified','proposal') AND c.email IS NOT NULL
       ORDER BY l.updated_at DESC LIMIT 10`, [projectId]);
     memory.sales_opportunities = result.rows;
+  }
+
+  if (scopes.has("content")) {
+    const result = await query<{ content_item_id: string; type: string; title: string; caption: string; status: string; image_url: string; image_options: string[]; scheduled_for: string | null }>(`SELECT ci.id AS content_item_id,ci.type,LEFT(ci.title,160) AS title,LEFT(ci.caption,600) AS caption,ci.status,ci.image_url,ci.image_options,ci.scheduled_for::text
+      FROM content_items ci WHERE ci.project_id=$1 AND ci.status<>'published'
+      ORDER BY ci.updated_at DESC LIMIT 10`, [projectId]);
+    memory.content_items = result.rows;
   }
 
   if (scopes.has("support") && taskId) {

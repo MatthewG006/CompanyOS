@@ -36,7 +36,7 @@ test("agents propose content through the approval flow via request_content_item"
   assert.match(worker, /prop\?\.type !== "create_content_item" \|\| !canProposeContent/);
   assert.match(worker, /'create_content_item',\$7/);
   const seed = read("../scripts/seed.mjs");
-  assert.match(seed, /row\[0\] === "Marketing" \? \["request_content_item"\]/);
+  assert.match(seed, /row\[0\] === "Marketing" \? \["request_content_item", "request_content_schedule"\]/);
 });
 
 test("content API: owner CRUD, week approval, and schedule-requires-date", () => {

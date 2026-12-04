@@ -413,6 +413,17 @@ WHERE LOWER(name) IN ('engineer', 'designer', 'graphics', 'marketing') AND NOT (
 UPDATE agents SET allowed_actions=COALESCE(allowed_actions,'[]'::jsonb) || '["request_content_item"]'::jsonb
 WHERE LOWER(name)='marketing' AND NOT (COALESCE(allowed_actions,'[]'::jsonb) ? 'request_content_item');
 
+-- Allow Marketing — and only Marketing — to propose scheduling its own
+-- content items: once an item has generated images, the agent proposes the
+-- finished post (exact image, caption, date and time) and the owner
+-- approves it before the item is marked scheduled in the planner. The
+-- content memory scope is what lets Marketing runs see the planner items
+-- and the image options waiting on them.
+UPDATE agents SET allowed_actions=COALESCE(allowed_actions,'[]'::jsonb) || '["request_content_schedule"]'::jsonb
+WHERE LOWER(name)='marketing' AND NOT (COALESCE(allowed_actions,'[]'::jsonb) ? 'request_content_schedule');
+UPDATE agents SET memory_scope=memory_scope || '["content"]'::jsonb
+  WHERE LOWER(name)='marketing' AND NOT (memory_scope ? 'content');
+
 -- Allow DevOps — and only DevOps — to propose Proxmox LXC management
 -- (Proxmox agent-access pack): start, shutdown, stop, reboot, snapshot,
 -- and config resize. This is a separate permission from the read-only
@@ -614,6 +625,11 @@ CREATE TABLE IF NOT EXISTS content_items (
 );
 
 CREATE INDEX IF NOT EXISTS idx_content_items_project_week ON content_items(project_id, scheduled_for);
+
+-- Marketing self-scheduling: an item's planner date (scheduled_for) says
+-- which day a post belongs to; scheduled_at carries the exact time the
+-- owner approved for it to go out.
+ALTER TABLE content_items ADD COLUMN IF NOT EXISTS scheduled_at TIMESTAMPTZ;
 
 -- Existing synced attention is baseline data. Do not create a backlog of agent work on upgrade.
 INSERT INTO workflow_dispatches (workflow_key, attention_item_id, project_id, status)

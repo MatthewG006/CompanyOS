@@ -69,12 +69,12 @@ for (const row of agents) {
     ...(row[0] === "Sales" ? ["request_sales_lead", "request_email_outreach", "request_text_draft"] : []),
     ...(["Engineer", "Designer", "Graphics", "Marketing"].includes(row[0]) ? ["request_wordpress_publish"] : []),
     ...(["Engineer", "Designer", "Graphics", "Marketing"].includes(row[0]) ? ["request_wordpress_manage"] : []),
-    ...(row[0] === "Marketing" ? ["request_content_item"] : []),
+    ...(row[0] === "Marketing" ? ["request_content_item", "request_content_schedule"] : []),
     ...(row[0] === "DevOps" ? ["request_proxmox_manage"] : []),
   ];
   const result = await client.query(
     "INSERT INTO agents (name,role,department,provider,status,description,allowed_actions,memory_scope) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb) RETURNING id",
-    [...row, JSON.stringify(allowedActions), JSON.stringify(row[0] === "Sales" ? ["project", "tasks", "systems", "sales"] : ["project", "tasks", "systems"])]
+    [...row, JSON.stringify(allowedActions), JSON.stringify(row[0] === "Sales" ? ["project", "tasks", "systems", "sales"] : row[0] === "Marketing" ? ["project", "tasks", "systems", "content"] : ["project", "tasks", "systems"])]
   );
   agentIds[row[0]] = result.rows[0].id;
 }
