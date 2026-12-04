@@ -1067,6 +1067,35 @@ if (useDatabaseMode) {
                     );
                     proposalCount += 1;
                   }
+                  // Mirror scheduleContentItemTool in lib/ai/tool-registry.ts
+                  // and the recording gate in lib/ai/actions.ts: only the
+                  // Marketing agent holding request_content_schedule may
+                  // propose scheduling a content item, the run must be
+                  // project-scoped, and the payload matches the registry
+                  // exactly so an approved row executes identically in both
+                  // modes. (The image-membership check happens at execution
+                  // in the registry; here the fields are only bounded the
+                  // same way.)
+                  const canScheduleContent = Array.isArray(task.agent_allowed_actions) && task.agent_allowed_actions.includes("request_content_schedule")
+                    && typeof task.agent_name === "string" && task.agent_name.toLowerCase() === "marketing";
+                  for (const [idx, prop] of parsed.proposed_actions.slice(0, 5).entries()) {
+                    if (prop?.type !== "schedule_content_item" || !canScheduleContent || !task.project_id) continue;
+                    const reason = boundedText(prop.reason, 500);
+                    const contentItemId = typeof prop.content_item_id === "string" && IMAGE_GENERATION_UUID.test(prop.content_item_id) ? prop.content_item_id : "";
+                    if (prop.content_item_id && !contentItemId) continue;
+                    const imageUrl = boundedText(prop.image_url, 1000);
+                    const scheduledRaw = typeof prop.scheduled_at === "string" ? prop.scheduled_at.trim() : "";
+                    const scheduledAt = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(scheduledRaw) && !Number.isNaN(new Date(scheduledRaw).getTime()) ? new Date(scheduledRaw).toISOString() : "";
+                    const caption = boundedText(prop.caption, 2200);
+                    if (!contentItemId || !imageUrl || !scheduledAt || reason.length < 8) continue;
+                    await pool.query(
+                      `INSERT INTO approvals (project_id,requested_by,action,risk_level,reason,agent_run_id,agent_id,action_type,proposal_index,payload)
+                       VALUES ($1,$2,$3,'high',$4,$5,$6,'schedule_content_item',$7,$8::jsonb)
+                       ON CONFLICT (agent_run_id,proposal_index) WHERE agent_run_id IS NOT NULL AND proposal_index IS NOT NULL DO NOTHING`,
+                      [task.project_id, task.agent_name ?? "Agent", `Schedule social post for ${scheduledAt}: ${imageUrl}`, reason, claimed.id, task.agent_id, idx, JSON.stringify({ content_item_id: contentItemId, image_url: imageUrl, scheduled_at: scheduledAt, caption })],
+                    );
+                    proposalCount += 1;
+                  }
                   // Mirror createSalesLeadTool in lib/ai/tool-registry.ts
                   // and the recording gate in lib/ai/actions.ts: only the
                   // Sales agent holding request_sales_lead may propose a
