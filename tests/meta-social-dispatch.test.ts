@@ -4,12 +4,22 @@ import test from "node:test";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 
-test("meta config requires all three env values and trims them", () => {
+test("meta config requires the shared token plus a Page and IG id per business", () => {
   const meta = read("../lib/integrations/meta.ts");
   assert.match(meta, /env\.META_PAGE_ACCESS_TOKEN\?\.trim\(\)/);
-  assert.match(meta, /env\.META_SMG_PAGE_ID\?\.trim\(\)/);
-  assert.match(meta, /env\.META_SMG_IG_USER_ID\?\.trim\(\)/);
-  assert.match(meta, /if \(!token \|\| !pageId \|\| !igUserId\) return null;/);
+  assert.match(meta, /`\$\{prefix\}_PAGE_ID`/);
+  assert.match(meta, /`\$\{prefix\}_IG_USER_ID`/);
+  assert.match(meta, /if \(!token\) return \[\];/);
+  assert.match(meta, /if \(pageId && igUserId\) configs\.push/);
+});
+
+test("each business maps to its own env prefix and project slug", () => {
+  const meta = read("../lib/integrations/meta.ts");
+  assert.match(meta, /slug: "sky-mountain-graphics", prefix: "META_SMG"/);
+  assert.match(meta, /slug: "sky-mountain-cloud", prefix: "META_SMC"/);
+  // The dispatcher loops every configured business, not just the first.
+  assert.match(meta, /for \(const config of configs\)/);
+  assert.match(meta, /dispatchProjectDuePosts\(config\)/);
 });
 
 test("channel event keys are stable and per channel", () => {
@@ -32,6 +42,15 @@ test("publishing uses the Page photos endpoint and the two-step Instagram flow",
   assert.match(meta, /\/media_publish`/);
   assert.match(meta, /creation_id: container\.id/);
   assert.match(meta, /fields=permalink/);
+});
+
+test("Facebook publishing mints a Page access token instead of posting with the system user token", () => {
+  const meta = read("../lib/integrations/meta.ts");
+  // Posting with the system user token is rejected as a user post
+  // (Meta error #200, publish_actions); the Page token is fetched per
+  // publish and used only for the photos call.
+  assert.match(meta, /fields=access_token/);
+  assert.match(meta, /graphPostWithToken<\{ id: string; post_id\?: string \}>\(page\.access_token/);
 });
 
 test("a channel is never double-posted: success is ledgered by its idempotency key before any retry", () => {
