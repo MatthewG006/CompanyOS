@@ -2,24 +2,22 @@ import { query } from "@/lib/db";
 import { authHeader, fetchJson } from "@/lib/integrations/http";
 
 /**
- * Meta Graph integration: publish due CompanyOS content items to the
- * Sky Mountain Graphics Facebook Page and its linked Instagram account.
+ * Meta Graph integration: publish due CompanyOS content items to each
+ * business's Facebook Page and its linked Instagram account.
  *
  * Configuration is server-side env only (never stored in PostgreSQL,
- * never logged):
- *   META_PAGE_ACCESS_TOKEN — system user token ("Companyos Poster")
- *   META_SMG_PAGE_ID       — the Sky Mountain Graphics Page id
- *   META_SMG_IG_USER_ID    — the Page's linked Instagram account id
+ * never logged). One shared system user token ("Companyos Poster")
+ * serves every business whose Page + Instagram live in its portfolio:
+ *   META_PAGE_ACCESS_TOKEN — the shared system user token
+ *   META_SMG_PAGE_ID / META_SMG_IG_USER_ID — Sky Mountain Graphics
+ *   META_SMC_PAGE_ID / META_SMC_IG_USER_ID — Sky Mountain Cloud
  *
- * v1 scope is Sky Mountain Graphics only: the dispatcher resolves the
- * project by its slug and publishes just that project's due items.
- * Sky Mountain Cloud has no Facebook Page and Plenty of Plants has no
- * social accounts yet, so their items stay scheduled until a later
- * version wires their own Page/token pairs.
+ * A business is dispatched only when its Page id and Instagram id are
+ * both configured. Plenty of Plants has no social accounts yet, so its
+ * items stay scheduled until it gets a Page/token pair of its own.
  */
 
 const GRAPH_BASE = "https://graph.facebook.com/v21.0";
-const SMG_PROJECT_SLUG = "sky-mountain-graphics";
 const MAX_POSTS_PER_TICK = 3;
 
 export type MetaConfig = {
@@ -28,12 +26,30 @@ export type MetaConfig = {
   igUserId: string;
 };
 
-export function metaConfigFromEnv(env: NodeJS.ProcessEnv): MetaConfig | null {
+export type MetaProjectConfig = MetaConfig & {
+  slug: string;
+};
+
+const PROJECT_ENV_PREFIXES: Array<{ slug: string; prefix: string }> = [
+  { slug: "sky-mountain-graphics", prefix: "META_SMG" },
+  { slug: "sky-mountain-cloud", prefix: "META_SMC" },
+];
+
+export function metaProjectConfigsFromEnv(env: NodeJS.ProcessEnv): MetaProjectConfig[] {
   const token = env.META_PAGE_ACCESS_TOKEN?.trim();
-  const pageId = env.META_SMG_PAGE_ID?.trim();
-  const igUserId = env.META_SMG_IG_USER_ID?.trim();
-  if (!token || !pageId || !igUserId) return null;
-  return { token, pageId, igUserId };
+  if (!token) return [];
+  const configs: MetaProjectConfig[] = [];
+  for (const { slug, prefix } of PROJECT_ENV_PREFIXES) {
+    const pageId = env[`${prefix}_PAGE_ID`]?.trim();
+    const igUserId = env[`${prefix}_IG_USER_ID`]?.trim();
+    if (pageId && igUserId) configs.push({ slug, token, pageId, igUserId });
+  }
+  return configs;
+}
+
+export function metaConfigFromEnv(env: NodeJS.ProcessEnv): MetaConfig | null {
+  const first = metaProjectConfigsFromEnv(env)[0];
+  return first ? { token: first.token, pageId: first.pageId, igUserId: first.igUserId } : null;
 }
 
 export function channelEventKey(itemId: string, channel: "facebook" | "instagram"): string {
@@ -43,10 +59,14 @@ export function channelEventKey(itemId: string, channel: "facebook" | "instagram
 type GraphErrorBody = { error?: { message?: string } };
 
 async function graphPost<T>(config: MetaConfig, path: string, params: Record<string, string>): Promise<T> {
+  return graphPostWithToken<T>(config.token, path, params);
+}
+
+async function graphPostWithToken<T>(token: string, path: string, params: Record<string, string>): Promise<T> {
   try {
     return await fetchJson<T>(`${GRAPH_BASE}${path}`, {
       method: "POST",
-      headers: { Authorization: authHeader(config.token), "Content-Type": "application/x-www-form-urlencoded" },
+      headers: { Authorization: authHeader(token), "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams(params).toString(),
     });
   } catch (error) {
@@ -85,7 +105,13 @@ async function publishFacebookPhoto(
   imageUrl: string,
   caption: string,
 ): Promise<{ remoteId: string; url: string }> {
-  const result = await graphPost<{ id: string; post_id?: string }>(config, `/${config.pageId}/photos`, {
+  // Page publishing must use a Page access token: posting with the
+  // system user token directly is rejected by Meta as a user post
+  // (error #200, publish_actions). The system user token mints the
+  // Page token on demand; it is used for this call only, never stored.
+  const page = await graphGet<{ access_token?: string }>(config, `/${config.pageId}?fields=access_token`);
+  if (!page.access_token) throw new Error("Meta Graph: no Page access token available for this Page.");
+  const result = await graphPostWithToken<{ id: string; post_id?: string }>(page.access_token, `/${config.pageId}/photos`, {
     url: imageUrl,
     caption,
   });
@@ -173,21 +199,10 @@ export type SocialDispatchResult = {
   published: number;
 };
 
-/**
- * Publish due scheduled content items to Facebook + Instagram. Called
- * from the schedules tick as an isolated ancillary: it never throws for
- * a per-item failure (the item stays 'scheduled', the failure is flagged
- * for the owner, and the next tick retries), and each channel is
- * idempotent via its event key, so a retry never double-posts the
- * channel that already succeeded.
- */
-export async function dispatchDueSocialPosts(): Promise<SocialDispatchResult> {
-  const config = metaConfigFromEnv(process.env);
-  if (!config) return { configured: false, attempted: 0, published: 0 };
-
-  const project = await query<{ id: string }>(`SELECT id FROM projects WHERE slug=$1 LIMIT 1`, [SMG_PROJECT_SLUG]);
+async function dispatchProjectDuePosts(config: MetaProjectConfig): Promise<{ attempted: number; published: number }> {
+  const project = await query<{ id: string }>(`SELECT id FROM projects WHERE slug=$1 LIMIT 1`, [config.slug]);
   const projectId = project.rows[0]?.id;
-  if (!projectId) return { configured: true, attempted: 0, published: 0 };
+  if (!projectId) return { attempted: 0, published: 0 };
 
   const due = await query<DueItem>(
     `SELECT id,project_id,title,caption,image_url FROM content_items
@@ -235,5 +250,27 @@ export async function dispatchDueSocialPosts(): Promise<SocialDispatchResult> {
       published += 1;
     }
   }
-  return { configured: true, attempted: due.rows.length, published };
+  return { attempted: due.rows.length, published };
+}
+
+/**
+ * Publish due scheduled content items to Facebook + Instagram for every
+ * configured business. Called from the schedules tick as an isolated
+ * ancillary: it never throws for a per-item failure (the item stays
+ * 'scheduled', the failure is flagged for the owner, and the next tick
+ * retries), and each channel is idempotent via its event key, so a
+ * retry never double-posts the channel that already succeeded.
+ */
+export async function dispatchDueSocialPosts(): Promise<SocialDispatchResult> {
+  const configs = metaProjectConfigsFromEnv(process.env);
+  if (configs.length === 0) return { configured: false, attempted: 0, published: 0 };
+
+  let attempted = 0;
+  let published = 0;
+  for (const config of configs) {
+    const result = await dispatchProjectDuePosts(config);
+    attempted += result.attempted;
+    published += result.published;
+  }
+  return { configured: true, attempted, published };
 }
