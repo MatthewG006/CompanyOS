@@ -65,7 +65,7 @@ export function ContentItemPanel({ item, kit, authRequired }: { item: ContentIte
     <div className="content-actions">
       <button type="button" className="refresh-button" disabled={busy !== "" || (authRequired && !adminToken)} onClick={save}>{busy === "save" ? "Saving…" : "Save item"}</button>
       {status !== "approved" && item.status !== "published" ? <button type="button" className="refresh-button" disabled={busy !== "" || (authRequired && !adminToken)} onClick={() => { setStatus("approved"); void patch({ status: "approved" }, "Approved. Schedule it when the date is set."); }}>Approve</button> : null}
-      {item.status !== "published" ? <button type="button" className="refresh-button" disabled={busy !== "" || !scheduledFor || (authRequired && !adminToken)} onClick={() => { setStatus("scheduled"); void patch({ status: "scheduled", scheduled_for: scheduledFor || null }, "Scheduled. It will be due to publish on that date."); }}>Schedule</button> : null}
+      {item.status !== "published" ? <button type="button" className="refresh-button" disabled={busy !== "" || !scheduledFor || (authRequired && !adminToken)} onClick={() => { setStatus("scheduled"); void patch({ status: "scheduled", scheduled_for: scheduledFor || null }, "Scheduled. It will publish at 12:30 PM ET on that date."); }}>Schedule</button> : null}
     </div>
   </section>;
 }

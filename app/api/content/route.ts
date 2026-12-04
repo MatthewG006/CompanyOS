@@ -108,6 +108,21 @@ export async function PATCH(request: Request) {
     if (typeof body?.image_url === "string") set("image_url", text(body.image_url, 1000));
     if (typeof body?.published_url === "string") set("published_url", text(body.published_url, 1000));
     if ("scheduled_for" in body) set("scheduled_for", dateOrNull(body.scheduled_for));
+    // The auto-publisher (dispatchDueSocialPosts) keys off scheduled_at,
+    // the exact publish timestamp. Items scheduled through an approved
+    // Marketing proposal get it from the proposal; items scheduled by
+    // hand in the planner only carried the date, so they never posted.
+    // Reconcile it here: a hand-scheduled item publishes at 12:30 PM
+    // America/New_York on its scheduled date, and leaving the scheduled
+    // status clears the timestamp.
+    const setScheduledAt = (date: string | null) => {
+      if (date) {
+        values.push(date);
+        sets.push(`scheduled_at=($${values.length}::date + TIME '12:30:00') AT TIME ZONE 'America/New_York'`);
+      } else {
+        sets.push("scheduled_at=NULL");
+      }
+    };
     if (typeof body?.status === "string" && STATUSES.has(body.status)) {
       const nextStatus = body.status;
       const effectiveDate = "scheduled_for" in body ? dateOrNull(body.scheduled_for) : current.rows[0].scheduled_for;
@@ -115,6 +130,9 @@ export async function PATCH(request: Request) {
         return NextResponse.json({ error: "Pick a date before scheduling this item." }, { status: 400 });
       }
       set("status", nextStatus);
+      setScheduledAt(nextStatus === "scheduled" ? effectiveDate : null);
+    } else if ("scheduled_for" in body && current.rows[0].status === "scheduled") {
+      setScheduledAt(dateOrNull(body.scheduled_for));
     }
     if (!sets.length) return NextResponse.json({ error: "Nothing to update." }, { status: 400 });
 
