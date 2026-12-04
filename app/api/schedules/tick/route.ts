@@ -5,6 +5,7 @@ import { queueTaskExecution } from "@/lib/ai/queue-task-run";
 import { processNextOutboundEmail } from "@/lib/workflows/outbound-email";
 import { dispatchDueSalesFollowups } from "@/lib/workflows/sales-followups";
 import { syncGmailIfStale } from "@/lib/integrations/sync";
+import { dispatchDueSocialPosts } from "@/lib/integrations/meta";
 import {
   bodyScheduleSecret,
   nextRunAfter,
@@ -162,6 +163,12 @@ async function processSchedule(scheduleId: string, now: Date): Promise<TickOutco
  * cancels that lead's pending follow-up. It runs BEFORE the follow-up
  * sweep below, so a reply that arrived since the last tick stops its
  * own follow-up in the same tick.
+ *
+ * The tick also publishes due social posts (dispatchDueSocialPosts):
+ * content items Marketing scheduled whose time has come are posted to
+ * the Sky Mountain Graphics Facebook Page and Instagram. Per-item
+ * failures stay scheduled, are flagged for the owner, and retry on a
+ * later tick; per-channel event keys keep a retry from double-posting.
  */
 export async function POST(request: Request) {
   let body: unknown = null;
@@ -220,16 +227,26 @@ export async function POST(request: Request) {
     } catch (error) {
       followupsError = error instanceof Error ? error.message.slice(0, 300) : "Sales follow-up dispatch failed.";
     }
+    let socialPublished = 0;
+    let socialError: string | undefined;
+    try {
+      const social = await dispatchDueSocialPosts();
+      socialPublished = social.published;
+    } catch (error) {
+      socialError = error instanceof Error ? error.message.slice(0, 300) : "Social post dispatch failed.";
+    }
     return NextResponse.json({
       ok: true,
       processed: outcomes.length,
       outcomes,
       outbound_processed: outboundProcessed,
       sales_followups_created: salesFollowupsCreated,
+      social_published: socialPublished,
       ...(gmailSyncSeen !== undefined ? { gmail_sync_seen: gmailSyncSeen } : {}),
       ...(gmailSyncError ? { gmail_sync_error: gmailSyncError } : {}),
       ...(outboundError ? { outbound_error: outboundError } : {}),
       ...(followupsError ? { followups_error: followupsError } : {}),
+      ...(socialError ? { social_error: socialError } : {}),
     });
   } catch (error) {
     return apiErrorFrom(error, "Could not process due schedules.", 500);
