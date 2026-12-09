@@ -3,6 +3,7 @@ import { enrichCalendarRecord, enrichGmailRecord, inferProjectSlug } from "../in
 import { handleLeadReply } from "../workflows/lead-replies";
 import { decryptSecret, encryptSecret } from "../secrets";
 import { fetchJson } from "./http";
+import { encodeSubjectHeader } from "./mime";
 import { upsertExternalRecord } from "./records";
 
 const GOOGLE_SCOPES = [
@@ -145,7 +146,7 @@ export async function sendGoogleEmail(input: { idempotencyId: string; to: string
   const safeSubject = input.subject.replace(/[\r\n]+/g, " ").trim();
   const rawMessage = [
     `To: ${input.to}`,
-    `Subject: ${safeSubject}`,
+    `Subject: ${encodeSubjectHeader(safeSubject)}`,
     `Message-ID: ${messageId}`,
     "MIME-Version: 1.0",
     "Content-Type: text/plain; charset=UTF-8",
