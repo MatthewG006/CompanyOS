@@ -91,6 +91,23 @@ test("eligibility: an explicit command naming an unresolvable assignee goes to t
   assert.equal(isPlannerEligible("Create task for sales manager: Build a prospecting workflow", PROJECTS, titledAgents), false);
 });
 
+test("eligibility: no-colon assignees follow the same rule — resolvable creates immediately, unresolvable detours", () => {
+  // 2026-12-08: the bare "for <agent>" form used to reach no assignee
+  // resolution at all, so these commands created unassigned orphan
+  // tasks titled "for sales research …". A resolvable bare assignee
+  // is as fully specified as the colon form — immediate creation.
+  const titledAgents = [
+    { id: "agent-engineer", name: "Engineer", role: "Software Engineer", playbook: null },
+    { id: "agent-sales", name: "Sales", role: "Sales Manager", playbook: null },
+  ];
+  assert.equal(isPlannerEligible("create task for sales research email Outreach that converts", PROJECTS, titledAgents), false);
+  assert.equal(isPlannerEligible("Create task for sales research cold email outreach that converts", PROJECTS, titledAgents), false);
+  assert.equal(isPlannerEligible("create a task for sales to research email Outreach that converts", PROJECTS, titledAgents), false);
+  // Opens like an agent reference but resolves to no name or role:
+  // the planner claims it instead of an orphan being created.
+  assert.equal(isPlannerEligible("Create task for software enginer rebuild the deploy pipeline", PROJECTS, titledAgents), true);
+});
+
 test("eligibility: an explicit command with a resolvable assignee never detours, website topic or not", () => {
   // 2026-12-02: fully specified Engineer section commands containing
   // "WordPress" detoured to the planner, their plan jobs expired, and

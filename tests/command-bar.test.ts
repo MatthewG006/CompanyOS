@@ -194,3 +194,74 @@ test("project resolution in the explicit path also matches slug words and the di
   const byDistinctive = buildExplicitTaskDraft("Create task: Photograph new plants for the Plants catalog", projects, titledAgents);
   assert.equal(byDistinctive?.project?.name, "Plenty of Plants");
 });
+
+// ---------------------------------------------------------------------------
+// The bare "for <agent>" form (no colon). Live orphans, 2026-12-08: both
+// commands below created tasks titled "for sales research …" with no
+// assignee, because the parser only read an assignee from the colon form.
+// ---------------------------------------------------------------------------
+
+test("no-colon 'for <agent>' assigns the agent and keeps only the work as the title", () => {
+  const lower = buildExplicitTaskDraft("create task for sales research email Outreach that converts", projects, titledAgents);
+  assert.ok(lower);
+  assert.equal(lower.agent?.name, "Sales");
+  assert.equal(lower.title, "research email Outreach that converts");
+  assert.equal(lower.unmatchedAssignee, null);
+
+  const cold = buildExplicitTaskDraft(
+    "Create task for sales research cold email outreach that converts",
+    projects,
+    titledAgents,
+  );
+  assert.ok(cold);
+  assert.equal(cold.agent?.name, "Sales");
+  assert.equal(cold.title, "research cold email outreach that converts");
+  assert.equal(cold.unmatchedAssignee, null);
+});
+
+test("no-colon assignees resolve by role too, longest match first", () => {
+  const draft = buildExplicitTaskDraft("Create task for sales manager build the prospecting workflow", projects, titledAgents);
+  assert.ok(draft);
+  assert.equal(draft.agent?.name, "Sales");
+  assert.equal(draft.title, "build the prospecting workflow");
+  assert.equal(draft.unmatchedAssignee, null);
+});
+
+test("'create a task for <agent> to …' is an explicit command and strips the infinitive 'to'", () => {
+  // The third 2026-12-08 attempt: this shape used to miss the task
+  // prefixes entirely and was answered by the email info branch.
+  const command = "create a task for sales to research email Outreach that converts";
+  assert.equal(isExplicitTaskCommand(command), true);
+  const draft = buildExplicitTaskDraft(command, projects, titledAgents);
+  assert.ok(draft);
+  assert.equal(draft.agent?.name, "Sales");
+  assert.equal(draft.title, "research email Outreach that converts");
+  assert.equal(draft.unmatchedAssignee, null);
+  assert.equal(unmatchedExplicitAssignee(command, titledAgents), null);
+});
+
+test("bare 'create a task to …' stays the planner's natural-language form, not an explicit command", () => {
+  // The planner's acceptance command opens this way (lib/planner.ts);
+  // making it rule-based would create it immediately with a mangled
+  // title instead of expanding it into a plan for approval.
+  assert.equal(isExplicitTaskCommand("create a task to edit the WordPress website"), false);
+  assert.equal(buildExplicitTaskDraft("create a task to edit the WordPress website", projects, titledAgents), null);
+});
+
+test("a no-colon assignee that opens like an agent but resolves to none is flagged, not orphaned", () => {
+  const command = "Create task for software enginer rebuild the deploy pipeline";
+  const draft = buildExplicitTaskDraft(command, projects, titledAgents);
+  assert.ok(draft);
+  assert.equal(draft.agent, null);
+  assert.equal(draft.unmatchedAssignee, "software");
+  assert.equal(unmatchedExplicitAssignee(command, titledAgents), "software");
+});
+
+test("a leading 'for …' that names no agent stays part of the title", () => {
+  const draft = buildExplicitTaskDraft("Create task for the website redesign", projects, titledAgents);
+  assert.ok(draft);
+  assert.equal(draft.unmatchedAssignee, null);
+  assert.equal(draft.title, "for the website redesign");
+  // Website auto-assignment still applies, exactly as before.
+  assert.equal(draft.agent?.name, "Engineer");
+});
