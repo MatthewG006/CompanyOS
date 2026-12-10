@@ -228,6 +228,58 @@ export async function listPinterestBoards(
   return boards;
 }
 
+export async function createPinterestBoard(
+  fetchImpl: FetchLike,
+  accessToken: string,
+  board: { name: string; description?: string },
+  options?: PinterestClientOptions,
+): Promise<PinterestBoard> {
+  const result = await pinterestRequest<PinterestBoard>(fetchImpl, "/boards", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      name: board.name.slice(0, 100),
+      ...(board.description ? { description: board.description.slice(0, 500) } : {}),
+    }),
+  }, options);
+  return { id: result.id, name: result.name ?? board.name };
+}
+
+/**
+ * Resolve a board by name, creating it when missing. The Sandbox
+ * environment starts with no boards at all (Trial access), and a
+ * production board can be renamed or deleted, so a missing board
+ * self-heals instead of failing every dispatch. A 409 from create
+ * means a concurrent tick created it first: re-list and use that.
+ */
+export async function resolveOrCreatePinterestBoard(
+  fetchImpl: FetchLike,
+  accessToken: string,
+  board: { name: string; description?: string },
+  options?: PinterestClientOptions,
+): Promise<string> {
+  const wanted = board.name.trim().toLowerCase();
+  const find = async () => {
+    const boards = await listPinterestBoards(fetchImpl, accessToken, options);
+    return boards.find((candidate) => candidate.name.trim().toLowerCase() === wanted);
+  };
+  const existing = await find();
+  if (existing) return existing.id;
+  try {
+    const created = await createPinterestBoard(fetchImpl, accessToken, board, options);
+    return created.id;
+  } catch (error) {
+    if (error instanceof Error && /Pinterest API 409\b/.test(error.message)) {
+      const raced = await find();
+      if (raced) return raced.id;
+    }
+    throw error;
+  }
+}
+
 export async function createPinterestPin(
   fetchImpl: FetchLike,
   accessToken: string,
