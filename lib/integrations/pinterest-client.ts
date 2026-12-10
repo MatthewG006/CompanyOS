@@ -47,7 +47,15 @@ export function normalizePinterestApiBaseUrl(value?: string | null): string {
   return trimmed.endsWith("/v5") ? trimmed : `${trimmed}/v5`;
 }
 
-export type PinterestClientOptions = { baseUrl?: string };
+export type PinterestClientOptions = { baseUrl?: string; timeoutMs?: number };
+
+/**
+ * Hard cap on every Pinterest HTTP call. The dispatcher rides the
+ * scheduler tick, which the worker abandons after 30s; a hung
+ * Sandbox/production call must fail fast (and visibly) instead of
+ * stalling the whole tick with no event or attention item.
+ */
+export const PINTEREST_REQUEST_TIMEOUT_MS = 10_000;
 
 export type PinterestTokenResponse = {
   access_token: string;
@@ -96,10 +104,22 @@ async function pinterestRequest<T>(
   init: RequestInit,
   options?: PinterestClientOptions,
 ): Promise<T> {
-  const response = await fetchImpl(`${normalizePinterestApiBaseUrl(options?.baseUrl)}${path}`, {
-    ...init,
-    cache: "no-store",
-  });
+  const timeoutMs = options?.timeoutMs ?? PINTEREST_REQUEST_TIMEOUT_MS;
+  let response: Response;
+  try {
+    response = await fetchImpl(`${normalizePinterestApiBaseUrl(options?.baseUrl)}${path}`, {
+      ...init,
+      cache: "no-store",
+      signal: init.signal ?? AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+      throw new Error(
+        `Pinterest API request timed out after ${timeoutMs}ms: ${init.method ?? "GET"} ${path.split("?")[0]}`,
+      );
+    }
+    throw error;
+  }
   const body = await response.text();
   let parsed: unknown = null;
   try {
