@@ -309,6 +309,16 @@ INSERT INTO integration_connections (name,provider,kind,status,mode,description)
   ('n8n','n8n','automation','planned','webhook','Send signed events into CompanyOS from n8n workflows.')
 ON CONFLICT (name) DO UPDATE SET provider=EXCLUDED.provider,kind=EXCLUDED.kind,description=EXCLUDED.description,updated_at=NOW();
 
+-- Pinterest: one OAuth connection per business (Graphics + Cloud;
+-- Plenty of Plants has no Pinterest account). DO NOTHING on conflict
+-- so a re-migration never clobbers the live connection status or the
+-- connected-username description the OAuth callback writes. Tokens
+-- live encrypted in integration_secrets, never here.
+INSERT INTO integration_connections (name,provider,kind,status,mode,description) VALUES
+  ('Pinterest — Sky Mountain Graphics','pinterest','social','planned','local','Connect Pinterest to publish approved scheduled posts as Pins.'),
+  ('Pinterest — Sky Mountain Cloud','pinterest','social','planned','local','Connect Pinterest to publish approved scheduled posts as Pins.')
+ON CONFLICT (name) DO NOTHING;
+
 CREATE INDEX IF NOT EXISTS idx_projects_company_id ON projects(company_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_due_at ON tasks(due_at);
@@ -651,8 +661,13 @@ ALTER TABLE agents ADD COLUMN IF NOT EXISTS playbook TEXT;
 -- Seed playbooks only where the owner has not written one yet; an owner
 -- edit in the Agents console is never overwritten by a re-migration.
 -- (scripts/seed.mjs mirrors these texts for fresh dev databases.)
-UPDATE agents SET playbook='Keep a rolling two weeks of social posts drafted for each business, written from that project''s brand kit (voice, colors, services, service area) and its content calendar. Creatives show client businesses receiving the design services or the finished collateral — never the studio making the work, and no mountain imagery anywhere except the business''s own logo, small, in a corner or centered at the top. Draft through content-item and image proposals only: nothing publishes without the owner''s approval, and publishing itself happens outside CompanyOS. When the calendar is already covered two weeks out, say so in the run summary instead of proposing duplicates.'
+UPDATE agents SET playbook='Keep a rolling two weeks of social posts drafted for each business, written from that project''s brand kit (voice, colors, services, service area) and its content calendar. Creatives show client businesses receiving the design services or the finished collateral — never the studio making the work, and no mountain imagery anywhere except the business''s own logo, small, in a corner or centered at the top. Draft through content-item and image proposals only: nothing publishes without the owner''s approval; once approved and scheduled, CompanyOS publishes to Facebook and Instagram at the scheduled time, and approved scheduled items for Sky Mountain Graphics and Sky Mountain Cloud also publish to Pinterest as Pins (Plenty of Plants has no Pinterest account). Write captions that double as Pin descriptions: open with a keyword-rich first line naming the service and place, keep the useful detail in the caption body, and prefer portrait-friendly images when proposing creatives. When the calendar is already covered two weeks out, say so in the run summary instead of proposing duplicates.'
 WHERE LOWER(name)='marketing' AND playbook IS NULL;
+-- Pinterest channel note for an already-written Marketing playbook
+-- (the seed above only fills a NULL playbook). Idempotent: appends
+-- once, never overwrites owner edits.
+UPDATE agents SET playbook=playbook || ' Approved scheduled items for Sky Mountain Graphics and Sky Mountain Cloud also publish to Pinterest as Pins (Plenty of Plants has no Pinterest account), so write captions that double as Pin descriptions: open with a keyword-rich first line naming the service and place, keep the useful detail in the caption body, and prefer portrait-friendly images when proposing creatives.'
+WHERE LOWER(name)='marketing' AND playbook IS NOT NULL AND playbook NOT LIKE '%Pinterest%';
 UPDATE agents SET playbook='Standing weekly duty: verify the Sky Mountain Graphics WordPress site is intact. Check the seven key pages (Home, About, Contact, Graphic Design, HOA Websites, Marketing Plan, Tired of AI) are published and complete — full length in line with their known size, H1 and key sections present — that each page''s Betheme SEO title and meta description fields are set, and that the Google Analytics and Meta Pixel snippets each appear exactly once. Report findings in the run summary. Any fix goes through a proposal, and a publish payload must always be the complete page: never propose a partial-page publish, a fragment, or a page built from an excerpt.'
 WHERE LOWER(name)='engineer' AND playbook IS NULL;
 

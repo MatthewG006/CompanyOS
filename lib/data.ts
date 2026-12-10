@@ -73,6 +73,8 @@ export const demoIntegrations: IntegrationConnection[] = [
   { id: "i5", name: "Nextcloud", provider: "nextcloud", kind: "storage", status: "planned", mode: "local", last_sync_at: null, last_error: null, description: "Configure NEXTCLOUD_URL for Sky Mountain Cloud health checks." },
   { id: "i6", name: "Firebase / Analytics", provider: "firebase", kind: "analytics", status: "planned", mode: "webhook", last_sync_at: null, last_error: null, description: "Use the signed event-ingest endpoint or n8n to forward approved product analytics." },
   { id: "i7", name: "n8n", provider: "n8n", kind: "automation", status: "planned", mode: "webhook", last_sync_at: null, last_error: null, description: "Send signed operational events to CompanyOS from n8n workflows." },
+  { id: "i8", name: "Pinterest — Sky Mountain Graphics", provider: "pinterest", kind: "social", status: "planned", mode: "local", last_sync_at: null, last_error: null, description: "Connect Pinterest to publish approved scheduled posts as Pins." },
+  { id: "i9", name: "Pinterest — Sky Mountain Cloud", provider: "pinterest", kind: "social", status: "planned", mode: "local", last_sync_at: null, last_error: null, description: "Connect Pinterest to publish approved scheduled posts as Pins." },
 ];
 
 export const demoBrandKits: BrandKit[] = [

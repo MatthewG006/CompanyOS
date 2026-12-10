@@ -1,0 +1,225 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import {
+  buildPinterestAuthorizationUrl,
+  createPinterestPin,
+  exchangePinterestCode,
+  fetchPinterestUsername,
+  listPinterestBoards,
+  refreshPinterestToken,
+} from "../lib/integrations/pinterest-client.ts";
+
+const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+
+type RecordedCall = { url: string; init: RequestInit };
+
+function mockFetch(responses: Array<{ status?: number; body: unknown }>) {
+  const calls: RecordedCall[] = [];
+  const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+    calls.push({ url: String(url), init });
+    const next = responses.shift() ?? { body: {} };
+    return new Response(JSON.stringify(next.body), { status: next.status ?? 200 });
+  }) as typeof fetch;
+  return { calls, fetchImpl };
+}
+
+test("authorization URL carries the app id, redirect, state and pin/board scopes", () => {
+  const url = new URL(buildPinterestAuthorizationUrl({
+    appId: "app-123",
+    redirectUri: "https://companyos.skymountaincloud.com/api/integrations/pinterest/callback",
+    state: "state-abc",
+  }));
+  assert.equal(url.origin + url.pathname, "https://www.pinterest.com/oauth/");
+  assert.equal(url.searchParams.get("client_id"), "app-123");
+  assert.equal(url.searchParams.get("response_type"), "code");
+  assert.equal(url.searchParams.get("state"), "state-abc");
+  assert.equal(
+    url.searchParams.get("redirect_uri"),
+    "https://companyos.skymountaincloud.com/api/integrations/pinterest/callback",
+  );
+  const scopes = (url.searchParams.get("scope") ?? "").split(",");
+  for (const scope of ["pins:read", "pins:write", "boards:read", "boards:write", "user_accounts:read"]) {
+    assert.ok(scopes.includes(scope), `missing scope ${scope}`);
+  }
+});
+
+test("code exchange posts the authorization_code grant with Basic app auth", async () => {
+  const { calls, fetchImpl } = mockFetch([{
+    body: { access_token: "at-1", refresh_token: "rt-1", expires_in: 2592000, refresh_token_expires_in: 5184000 },
+  }]);
+  const token = await exchangePinterestCode(fetchImpl, {
+    appId: "app-123",
+    appSecret: "secret-xyz",
+    code: "code-1",
+    redirectUri: "https://companyos.skymountaincloud.com/api/integrations/pinterest/callback",
+  });
+  assert.equal(token.access_token, "at-1");
+  assert.equal(token.refresh_token, "rt-1");
+  assert.equal(calls[0].url, "https://api.pinterest.com/v5/oauth/token");
+  const headers = calls[0].init.headers as Record<string, string>;
+  assert.equal(headers.Authorization, `Basic ${Buffer.from("app-123:secret-xyz").toString("base64")}`);
+  const form = new URLSearchParams(String(calls[0].init.body));
+  assert.equal(form.get("grant_type"), "authorization_code");
+  assert.equal(form.get("code"), "code-1");
+});
+
+test("refresh sends the refresh_token grant and surfaces the rotated pair", async () => {
+  const { calls, fetchImpl } = mockFetch([{
+    body: { access_token: "at-2", refresh_token: "rt-2", expires_in: 2592000, refresh_token_expires_in: 5184000 },
+  }]);
+  const token = await refreshPinterestToken(fetchImpl, {
+    appId: "app-123",
+    appSecret: "secret-xyz",
+    refreshToken: "rt-1",
+  });
+  // Rotation: the caller must persist rt-2; rt-1 is dead after this call.
+  assert.equal(token.refresh_token, "rt-2");
+  const form = new URLSearchParams(String(calls[0].init.body));
+  assert.equal(form.get("grant_type"), "refresh_token");
+  assert.equal(form.get("refresh_token"), "rt-1");
+});
+
+test("create pin posts board, title, description, link and image_url media source", async () => {
+  const { calls, fetchImpl } = mockFetch([{ body: { id: "pin-9" } }]);
+  const remote = await createPinterestPin(fetchImpl, "at-1", {
+    boardId: "board-1",
+    title: "HOA Website Design in South Florida",
+    description: "x".repeat(600),
+    link: "https://www.skymountaingraphics.com",
+    imageUrl: "https://example.com/creative.jpg",
+  });
+  assert.equal(remote.remoteId, "pin-9");
+  assert.equal(remote.url, "https://www.pinterest.com/pin/pin-9/");
+  assert.equal(calls[0].url, "https://api.pinterest.com/v5/pins");
+  const headers = calls[0].init.headers as Record<string, string>;
+  assert.equal(headers.Authorization, "Bearer at-1");
+  const payload = JSON.parse(String(calls[0].init.body));
+  assert.equal(payload.board_id, "board-1");
+  assert.equal(payload.link, "https://www.skymountaingraphics.com");
+  assert.deepEqual(payload.media_source, { source_type: "image_url", url: "https://example.com/creative.jpg" });
+  // Pinterest caps descriptions at 500 characters.
+  assert.equal(payload.description.length, 500);
+});
+
+test("boards list follows bookmarks and username reads the account", async () => {
+  const { calls, fetchImpl } = mockFetch([
+    { body: { items: [{ id: "b1", name: "Graphic Design" }], bookmark: "next-page" } },
+    { body: { items: [{ id: "b2", name: "Web Design" }] } },
+    { body: { username: "skymountaingraphics" } },
+  ]);
+  const boards = await listPinterestBoards(fetchImpl, "at-1");
+  assert.deepEqual(boards, [
+    { id: "b1", name: "Graphic Design" },
+    { id: "b2", name: "Web Design" },
+  ]);
+  assert.match(calls[1].url, /bookmark=next-page/);
+  assert.equal(await fetchPinterestUsername(fetchImpl, "at-1"), "skymountaingraphics");
+});
+
+test("API errors surface Pinterest's message, never the token", async () => {
+  const { fetchImpl } = mockFetch([{ status: 401, body: { code: 3, message: "Authentication failed." } }]);
+  await assert.rejects(
+    createPinterestPin(fetchImpl, "at-secret", {
+      boardId: "b1", title: "t", description: "d", link: "https://example.com", imageUrl: "https://example.com/i.jpg",
+    }),
+    (error: Error) => {
+      assert.match(error.message, /Pinterest API 401: Authentication failed\./);
+      assert.doesNotMatch(error.message, /at-secret/);
+      return true;
+    },
+  );
+});
+
+test("tokens are stored encrypted per business in integration_secrets, no new table", () => {
+  const adapter = read("../lib/integrations/pinterest.ts");
+  assert.match(adapter, /integration_secrets/);
+  assert.match(adapter, /`pinterest-oauth:\$\{slug\}`/);
+  assert.match(adapter, /encryptSecret\(token\)/);
+  assert.match(adapter, /decryptSecret<StoredPinterestToken>/);
+  assert.doesNotMatch(adapter, /console\.log/);
+});
+
+test("refresh persists the rotated pair under an advisory lock before use", () => {
+  const adapter = read("../lib/integrations/pinterest.ts");
+  assert.match(adapter, /pg_advisory_xact_lock/);
+  assert.match(adapter, /refreshPinterestToken\(fetch/);
+  assert.match(adapter, /REFRESH_THRESHOLD_MS = 24 \* 60 \* 60 \* 1000/);
+  // The rotated refresh token wins over the stored one.
+  assert.match(adapter, /refresh_token: token\.refresh_token \?\? existing\?\.refresh_token/);
+});
+
+test("dispatcher is idempotent per item and retries past the published flip", () => {
+  const adapter = read("../lib/integrations/pinterest.ts");
+  assert.match(adapter, /return `social:\$\{itemId\}:pinterest`;/);
+  assert.match(adapter, /status IN \('scheduled','published'\)/);
+  assert.match(adapter, /RETRY_WINDOW_DAYS = 7/);
+  assert.match(adapter, /NOT EXISTS \(SELECT 1 FROM events e WHERE e\.idempotency_key='social:' \|\| ci\.id \|\| ':pinterest'\)/);
+  assert.match(adapter, /ON CONFLICT \(idempotency_key\) WHERE idempotency_key IS NOT NULL DO NOTHING/);
+  // A Pin failure never moves the item out of its Meta-driven status.
+  assert.doesNotMatch(adapter, /UPDATE content_items/);
+});
+
+test("failures raise deduped attention items; refresh failure asks for reconnect", () => {
+  const adapter = read("../lib/integrations/pinterest.ts");
+  assert.match(adapter, /Pinterest post failed to publish:/);
+  assert.match(adapter, /Pinterest reconnect needed:/);
+  assert.match(adapter, /Reconnect from Communications/);
+  assert.match(adapter, /WHERE NOT EXISTS/);
+});
+
+test("unconfigured env no-ops and Plenty of Plants is not a Pinterest business", () => {
+  const adapter = read("../lib/integrations/pinterest.ts");
+  assert.match(adapter, /PINTEREST_APP_ID/);
+  assert.match(adapter, /PINTEREST_APP_SECRET/);
+  assert.match(adapter, /if \(!pinterestConfigured\(\)\) return \{ configured: false, attempted: 0, published: 0 \};/);
+  assert.match(adapter, /slug: "sky-mountain-graphics"/);
+  assert.match(adapter, /slug: "sky-mountain-cloud"/);
+  assert.doesNotMatch(adapter, /plenty-of-plants/);
+});
+
+test("board resolves from env id, env name, or the business default board", () => {
+  const adapter = read("../lib/integrations/pinterest.ts");
+  assert.match(adapter, /_BOARD_ID/);
+  assert.match(adapter, /_BOARD_NAME/);
+  assert.match(adapter, /defaultBoardName: "Graphic Design"/);
+  assert.match(adapter, /defaultBoardName: "Private Cloud Storage"/);
+});
+
+test("the tick runs Pinterest as an isolated ancillary next to Meta dispatch", () => {
+  const route = read("../app/api/schedules/tick/route.ts");
+  assert.match(route, /dispatchDuePinterestPins\(\)/);
+  assert.match(route, /pinterest_published: pinterestPublished/);
+  assert.match(route, /pinterest_error/);
+});
+
+test("OAuth callback is public in the proxy; start stays owner-authenticated", () => {
+  const proxy = read("../proxy.ts");
+  assert.match(proxy, /"\/api\/integrations\/pinterest\/callback"/);
+  assert.doesNotMatch(proxy, /pinterest\/start/);
+  assert.doesNotMatch(proxy, /pinterest\/disconnect/);
+});
+
+test("Connect Pinterest renders in every status so reconnect is always available", () => {
+  const manager = read("../components/IntegrationManager.tsx");
+  assert.match(manager, /PINTEREST_SLUGS\[item\.name\] \? <a className="refresh-button" href=\{`\/api\/integrations\/pinterest\/start\?project=/);
+  assert.match(manager, /Reconnect Pinterest/);
+  assert.match(manager, /Disconnect/);
+  // No status gate on the connect link (the Google chat_connected bug).
+  assert.doesNotMatch(manager, /PINTEREST_SLUGS\[item\.name\] && item\.status ===/);
+});
+
+test("schema seeds both Pinterest connections without clobbering live status", () => {
+  const schema = read("../db/schema.sql");
+  assert.match(schema, /'Pinterest — Sky Mountain Graphics','pinterest','social','planned'/);
+  assert.match(schema, /'Pinterest — Sky Mountain Cloud','pinterest','social','planned'/);
+  assert.match(schema, /ON CONFLICT \(name\) DO NOTHING;/);
+});
+
+test("Marketing playbook knows captions double as Pin descriptions", () => {
+  const schema = read("../db/schema.sql");
+  const seed = read("../scripts/seed.mjs");
+  assert.match(schema, /also publish to Pinterest as Pins/);
+  assert.match(schema, /playbook NOT LIKE '%Pinterest%'/);
+  assert.match(seed, /also publish to Pinterest as Pins/);
+});

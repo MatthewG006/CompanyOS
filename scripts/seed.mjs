@@ -93,7 +93,7 @@ await client.query(`UPDATE agents manager SET allowed_actions=manager.allowed_ac
 // which carries the same texts for production upgrades.
 await client.query(
   "UPDATE agents SET playbook=$1 WHERE id=$2",
-  ["Keep a rolling two weeks of social posts drafted for each business, written from that project's brand kit (voice, colors, services, service area) and its content calendar. Creatives show client businesses receiving the design services or the finished collateral — never the studio making the work, and no mountain imagery anywhere except the business's own logo, small, in a corner or centered at the top. Draft through content-item and image proposals only: nothing publishes without the owner's approval, and publishing itself happens outside CompanyOS. When the calendar is already covered two weeks out, say so in the run summary instead of proposing duplicates.", agentIds.Marketing]
+  ["Keep a rolling two weeks of social posts drafted for each business, written from that project's brand kit (voice, colors, services, service area) and its content calendar. Creatives show client businesses receiving the design services or the finished collateral — never the studio making the work, and no mountain imagery anywhere except the business's own logo, small, in a corner or centered at the top. Draft through content-item and image proposals only: nothing publishes without the owner's approval; once approved and scheduled, CompanyOS publishes to Facebook and Instagram at the scheduled time, and approved scheduled items for Sky Mountain Graphics and Sky Mountain Cloud also publish to Pinterest as Pins (Plenty of Plants has no Pinterest account). Write captions that double as Pin descriptions: open with a keyword-rich first line naming the service and place, keep the useful detail in the caption body, and prefer portrait-friendly images when proposing creatives. When the calendar is already covered two weeks out, say so in the run summary instead of proposing duplicates.", agentIds.Marketing]
 );
 await client.query(
   "UPDATE agents SET playbook=$1 WHERE id=$2",
@@ -165,6 +165,8 @@ const integrations = [
   ["Nextcloud", "nextcloud", "storage", "planned", "local", "Configure NEXTCLOUD_URL for Sky Mountain Cloud health checks."],
   ["Firebase / Analytics", "firebase", "analytics", "planned", "webhook", "Forward approved Firebase analytics through n8n or the signed CompanyOS event endpoint."],
   ["n8n", "n8n", "automation", "planned", "webhook", "Send signed events into CompanyOS from n8n workflows."],
+  ["Pinterest — Sky Mountain Graphics", "pinterest", "social", "planned", "local", "Connect Pinterest to publish approved scheduled posts as Pins."],
+  ["Pinterest — Sky Mountain Cloud", "pinterest", "social", "planned", "local", "Connect Pinterest to publish approved scheduled posts as Pins."],
 ];
 for (const row of integrations) {
   await client.query(
