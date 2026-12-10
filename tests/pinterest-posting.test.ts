@@ -9,6 +9,7 @@ import {
   listPinterestBoards,
   normalizePinterestApiBaseUrl,
   refreshPinterestToken,
+  resolveOrCreatePinterestBoard,
 } from "../lib/integrations/pinterest-client.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
@@ -293,4 +294,57 @@ test("a failed Pin cools down instead of retrying every tick", () => {
   // Retry window and success idempotency are untouched by the cooldown.
   assert.match(adapter, /RETRY_WINDOW_DAYS = 7/);
   assert.match(adapter, /NOT EXISTS \(SELECT 1 FROM events e WHERE e\.idempotency_key='social:' \|\| ci\.id \|\| ':pinterest'\)/);
+});
+
+test("missing board is created, then the pin posts to it", async () => {
+  const { calls, fetchImpl } = mockFetch([
+    { body: { items: [] } },
+    { body: { id: "board-new", name: "Graphic Design" } },
+    { body: { id: "pin-1" } },
+  ]);
+  const boardId = await resolveOrCreatePinterestBoard(fetchImpl, "at-1", {
+    name: "Graphic Design",
+    description: "The peak of creativity",
+  });
+  assert.equal(boardId, "board-new");
+  assert.equal(calls[1].url, "https://api.pinterest.com/v5/boards");
+  assert.equal(calls[1].init.method, "POST");
+  assert.deepEqual(JSON.parse(String(calls[1].init.body)), {
+    name: "Graphic Design",
+    description: "The peak of creativity",
+  });
+  const remote = await createPinterestPin(fetchImpl, "at-1", {
+    boardId, title: "t", description: "d",
+    link: "https://example.com", imageUrl: "https://example.com/i.jpg",
+  });
+  assert.equal(remote.remoteId, "pin-1");
+  assert.equal(JSON.parse(String(calls[2].init.body)).board_id, "board-new");
+});
+
+test("existing board is used without a create call", async () => {
+  const { calls, fetchImpl } = mockFetch([
+    { body: { items: [{ id: "b1", name: "graphic design" }] } },
+  ]);
+  const boardId = await resolveOrCreatePinterestBoard(fetchImpl, "at-1", { name: "Graphic Design" });
+  assert.equal(boardId, "b1");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].init.method, undefined);
+});
+
+test("create race (409) re-lists and uses the board the other tick made", async () => {
+  const { calls, fetchImpl } = mockFetch([
+    { body: { items: [] } },
+    { status: 409, body: { code: 17, message: "Board already exists." } },
+    { body: { items: [{ id: "b-raced", name: "Graphic Design" }] } },
+  ]);
+  const boardId = await resolveOrCreatePinterestBoard(fetchImpl, "at-1", { name: "Graphic Design" });
+  assert.equal(boardId, "b-raced");
+  assert.equal(calls.length, 3);
+});
+
+test("adapter creates the named board when missing; env board id still wins", () => {
+  const adapter = read("../lib/integrations/pinterest.ts");
+  assert.match(adapter, /resolveOrCreatePinterestBoard\(/);
+  assert.match(adapter, /const pinned = process\.env\[`\$\{business\.envPrefix\}_BOARD_ID`\]\?\.trim\(\);\n {2}if \(pinned\) return pinned;/);
+  assert.doesNotMatch(adapter, /not found for/);
 });

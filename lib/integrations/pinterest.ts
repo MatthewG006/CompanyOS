@@ -5,8 +5,8 @@ import {
   createPinterestPin,
   exchangePinterestCode,
   fetchPinterestUsername,
-  listPinterestBoards,
   refreshPinterestToken,
+  resolveOrCreatePinterestBoard,
   type PinterestTokenResponse,
 } from "@/lib/integrations/pinterest-client";
 
@@ -272,19 +272,26 @@ async function getValidAccessToken(business: PinterestBusiness): Promise<string>
   });
 }
 
-async function resolveBoardId(business: PinterestBusiness, accessToken: string): Promise<string> {
+async function resolveBoardId(
+  business: PinterestBusiness,
+  accessToken: string,
+  tagline?: string | null,
+): Promise<string> {
   const pinned = process.env[`${business.envPrefix}_BOARD_ID`]?.trim();
   if (pinned) return pinned;
-  const wanted = (process.env[`${business.envPrefix}_BOARD_NAME`]?.trim() || business.defaultBoardName).toLowerCase();
-  const boards = await listPinterestBoards(fetch, accessToken, { baseUrl: pinterestApiBaseUrl() });
-  const match = boards.find((board) => board.name.trim().toLowerCase() === wanted);
-  if (!match) {
-    const names = boards.map((board) => board.name).join(", ") || "none";
-    throw new Error(
-      `Pinterest board "${business.defaultBoardName}" not found for ${business.label} (boards: ${names}). Create it or set ${business.envPrefix}_BOARD_ID.`,
-    );
-  }
-  return match.id;
+  const name = process.env[`${business.envPrefix}_BOARD_NAME`]?.trim() || business.defaultBoardName;
+  // Create-on-missing: the Sandbox environment (Trial access) has no
+  // boards, and a production board can be renamed/deleted. Either way
+  // the named board is (re)created instead of failing every dispatch.
+  return resolveOrCreatePinterestBoard(
+    fetch,
+    accessToken,
+    {
+      name,
+      description: tagline?.trim() || `${business.label} — ${business.website}`,
+    },
+    { baseUrl: pinterestApiBaseUrl() },
+  );
 }
 
 const MAX_PINS_PER_TICK = 3;
@@ -308,6 +315,7 @@ type DueItem = {
   caption: string;
   image_url: string;
   website_url: string | null;
+  tagline: string | null;
 };
 
 export function pinterestEventKey(itemId: string): string {
@@ -363,7 +371,7 @@ async function dispatchBusinessPins(business: PinterestBusiness): Promise<{ atte
   if (!projectId) return { attempted: 0, published: 0 };
 
   const due = await query<DueItem>(
-    `SELECT ci.id,ci.project_id,ci.title,ci.caption,ci.image_url,bk.website_url
+    `SELECT ci.id,ci.project_id,ci.title,ci.caption,ci.image_url,bk.website_url,bk.tagline
      FROM content_items ci
      LEFT JOIN brand_kits bk ON bk.project_id=ci.project_id
      WHERE ci.project_id=$1 AND ci.status IN ('scheduled','published')
@@ -388,7 +396,7 @@ async function dispatchBusinessPins(business: PinterestBusiness): Promise<{ atte
   let boardId: string;
   try {
     accessToken = await getValidAccessToken(business);
-    boardId = await resolveBoardId(business, accessToken);
+    boardId = await resolveBoardId(business, accessToken, due.rows[0]?.tagline);
   } catch (error) {
     await flagReconnectNeeded(business, projectId, error instanceof Error ? error.message : "Pinterest connection failed.");
     return { attempted: due.rows.length, published: 0 };
