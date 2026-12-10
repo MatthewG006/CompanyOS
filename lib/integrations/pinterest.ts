@@ -23,6 +23,11 @@ import {
  * App credentials are server-side env only:
  *   PINTEREST_APP_ID / PINTEREST_APP_SECRET — the "CompanyOS" app
  *   APP_URL — redirect URI is $APP_URL/api/integrations/pinterest/callback
+ *   PINTEREST_API_BASE_URL — optional API environment override.
+ *     Trial access may not create Pins in production (403), so set
+ *     https://api-sandbox.pinterest.com until Standard access is
+ *     granted, then remove it. Tokens are environment-bound, so
+ *     flipping this requires reconnecting each account.
  * Optional per-business board pinning (otherwise the board is
  * resolved by name at dispatch time):
  *   PINTEREST_SMG_BOARD_ID / PINTEREST_SMC_BOARD_ID
@@ -75,6 +80,10 @@ export function pinterestConfigured(): boolean {
       process.env.APP_URL &&
       process.env.COMPANYOS_ENCRYPTION_KEY,
   );
+}
+
+export function pinterestApiBaseUrl(): string | undefined {
+  return process.env.PINTEREST_API_BASE_URL?.trim() || undefined;
 }
 
 export function pinterestRedirectUri(): string {
@@ -159,13 +168,13 @@ export async function connectPinterest(business: PinterestBusiness, code: string
   const appId = process.env.PINTEREST_APP_ID?.trim();
   const appSecret = process.env.PINTEREST_APP_SECRET?.trim();
   if (!appId || !appSecret) throw new Error("Pinterest OAuth credentials are not configured.");
-  const token = await exchangePinterestCode(fetch, {
-    appId,
-    appSecret,
-    code,
-    redirectUri: pinterestRedirectUri(),
-  });
-  const username = await fetchPinterestUsername(fetch, token.access_token).catch(() => null);
+  const baseUrl = pinterestApiBaseUrl();
+  const token = await exchangePinterestCode(
+    fetch,
+    { appId, appSecret, code, redirectUri: pinterestRedirectUri() },
+    { baseUrl },
+  );
+  const username = await fetchPinterestUsername(fetch, token.access_token, { baseUrl }).catch(() => null);
   const existing = await getStoredToken(business.slug).catch(() => null);
   await saveStoredToken(business.slug, toStoredToken(token, existing, username));
   await markConnection(
@@ -251,7 +260,7 @@ async function getValidAccessToken(business: PinterestBusiness): Promise<string>
       appId,
       appSecret,
       refreshToken: current.refresh_token,
-    });
+    }, { baseUrl: pinterestApiBaseUrl() });
     const next = toStoredToken(refreshed, current);
     await client.query(
       `INSERT INTO integration_secrets (name,provider,encrypted_value)
@@ -267,7 +276,7 @@ async function resolveBoardId(business: PinterestBusiness, accessToken: string):
   const pinned = process.env[`${business.envPrefix}_BOARD_ID`]?.trim();
   if (pinned) return pinned;
   const wanted = (process.env[`${business.envPrefix}_BOARD_NAME`]?.trim() || business.defaultBoardName).toLowerCase();
-  const boards = await listPinterestBoards(fetch, accessToken);
+  const boards = await listPinterestBoards(fetch, accessToken, { baseUrl: pinterestApiBaseUrl() });
   const match = boards.find((board) => board.name.trim().toLowerCase() === wanted);
   if (!match) {
     const names = boards.map((board) => board.name).join(", ") || "none";
@@ -284,6 +293,13 @@ const MAX_PINS_PER_TICK = 3;
 // recently-due items instead of only 'scheduled' ones. The
 // idempotency key keeps retries from double-pinning.
 const RETRY_WINDOW_DAYS = 7;
+// A failed Pin must not retry on every tick: each failure writes a
+// content_item_publish_failed event, and an item with one inside
+// this window is skipped until the cooldown lapses. The 7-day
+// retry window and the success idempotency key are unchanged, so
+// a persistently failing item retries a few times a day instead
+// of spamming events every minute.
+const FAILURE_COOLDOWN_HOURS = 6;
 
 type DueItem = {
   id: string;
@@ -355,8 +371,16 @@ async function dispatchBusinessPins(business: PinterestBusiness): Promise<{ atte
        AND ci.scheduled_at > NOW() - ($3 || ' days')::interval
        AND ci.image_url <> ''
        AND NOT EXISTS (SELECT 1 FROM events e WHERE e.idempotency_key='social:' || ci.id || ':pinterest')
+       AND NOT EXISTS (
+         SELECT 1 FROM events f
+         WHERE f.source='pinterest-social'
+           AND f.event_type='content_item_publish_failed'
+           AND f.payload->>'content_item_id'=ci.id::text
+           AND f.payload->>'channel'='pinterest'
+           AND f.created_at > NOW() - ($4 || ' hours')::interval
+       )
      ORDER BY ci.scheduled_at ASC LIMIT $2`,
-    [projectId, MAX_PINS_PER_TICK, String(RETRY_WINDOW_DAYS)],
+    [projectId, MAX_PINS_PER_TICK, String(RETRY_WINDOW_DAYS), String(FAILURE_COOLDOWN_HOURS)],
   );
   if (due.rows.length === 0) return { attempted: 0, published: 0 };
 
@@ -374,13 +398,18 @@ async function dispatchBusinessPins(business: PinterestBusiness): Promise<{ atte
   for (const item of due.rows) {
     const firstCaptionLine = item.caption.split("\n").map((line) => line.trim()).find(Boolean) ?? "";
     try {
-      const remote = await createPinterestPin(fetch, accessToken, {
-        boardId,
-        title: item.title.trim() || firstCaptionLine || business.label,
-        description: item.caption,
-        link: item.website_url?.trim() || business.website,
-        imageUrl: item.image_url,
-      });
+      const remote = await createPinterestPin(
+        fetch,
+        accessToken,
+        {
+          boardId,
+          title: item.title.trim() || firstCaptionLine || business.label,
+          description: item.caption,
+          link: item.website_url?.trim() || business.website,
+          imageUrl: item.image_url,
+        },
+        { baseUrl: pinterestApiBaseUrl() },
+      );
       await query(
         `INSERT INTO events (project_id,source,event_type,title,severity,payload,idempotency_key)
          VALUES ($1,'pinterest-social','content_item_channel_published',$2,'info',$3::jsonb,$4)

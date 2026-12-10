@@ -10,9 +10,18 @@
  * Pinterest developer app. Access tokens last ~30 days; refresh
  * tokens last ~60 days and ROTATE on every use, so callers must
  * persist the refresh token returned by every token response.
- * Trial-access Pins are sandbox-only (visible to the creator);
- * Standard access makes them public. The API calls are identical
- * either way, so nothing here branches on the access tier.
+ * Trial access may not create Pins in production (403: "use API
+ * Sandbox instead"), so the API base URL is configurable: set
+ * PINTEREST_API_BASE_URL=https://api-sandbox.pinterest.com while the
+ * app is on Trial, remove it once Standard access is granted.
+ * Per Pinterest's Sandbox guide, tokens are environment-bound — a
+ * production token cannot call Sandbox and vice versa — and a
+ * Sandbox OAuth token is minted by exchanging the code at
+ * api-sandbox.pinterest.com/v5/oauth/token. The base URL therefore
+ * applies to token exchange/refresh AND resource calls alike, and
+ * flipping it requires reconnecting each account so fresh tokens
+ * are minted in the new environment. The authorize page itself
+ * stays on www.pinterest.com either way.
  */
 
 export const PINTEREST_SCOPES = [
@@ -23,7 +32,22 @@ export const PINTEREST_SCOPES = [
   "user_accounts:read",
 ] as const;
 
-const API_BASE = "https://api.pinterest.com/v5";
+export const DEFAULT_PINTEREST_API_BASE_URL = "https://api.pinterest.com";
+
+/**
+ * Normalize a configured API base URL to the versioned root every
+ * call hangs off. Accepts the bare host
+ * (https://api-sandbox.pinterest.com), a trailing slash, or an
+ * already-versioned root (.../v5); empty/invalid falls back to
+ * production so a typo can never strand the integration.
+ */
+export function normalizePinterestApiBaseUrl(value?: string | null): string {
+  const trimmed = value?.trim().replace(/\/+$/, "");
+  if (!trimmed || !/^https:\/\//i.test(trimmed)) return `${DEFAULT_PINTEREST_API_BASE_URL}/v5`;
+  return trimmed.endsWith("/v5") ? trimmed : `${trimmed}/v5`;
+}
+
+export type PinterestClientOptions = { baseUrl?: string };
 
 export type PinterestTokenResponse = {
   access_token: string;
@@ -70,8 +94,12 @@ async function pinterestRequest<T>(
   fetchImpl: FetchLike,
   path: string,
   init: RequestInit,
+  options?: PinterestClientOptions,
 ): Promise<T> {
-  const response = await fetchImpl(`${API_BASE}${path}`, { ...init, cache: "no-store" });
+  const response = await fetchImpl(`${normalizePinterestApiBaseUrl(options?.baseUrl)}${path}`, {
+    ...init,
+    cache: "no-store",
+  });
   const body = await response.text();
   let parsed: unknown = null;
   try {
@@ -99,26 +127,42 @@ async function tokenRequest(
   fetchImpl: FetchLike,
   input: { appId: string; appSecret: string },
   form: Record<string, string>,
+  options?: PinterestClientOptions,
 ): Promise<PinterestTokenResponse> {
-  return pinterestRequest<PinterestTokenResponse>(fetchImpl, "/oauth/token", {
-    method: "POST",
-    headers: {
-      Authorization: basicAuth(input.appId, input.appSecret),
-      "Content-Type": "application/x-www-form-urlencoded",
+  // Token exchange/refresh MUST hit the same environment as the
+  // resource calls: Pinterest mints environment-bound tokens, so a
+  // Sandbox token comes from api-sandbox.../v5/oauth/token and a
+  // production token is rejected by Sandbox (and vice versa).
+  return pinterestRequest<PinterestTokenResponse>(
+    fetchImpl,
+    "/oauth/token",
+    {
+      method: "POST",
+      headers: {
+        Authorization: basicAuth(input.appId, input.appSecret),
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams(form).toString(),
     },
-    body: new URLSearchParams(form).toString(),
-  });
+    options,
+  );
 }
 
 export async function exchangePinterestCode(
   fetchImpl: FetchLike,
   input: { appId: string; appSecret: string; code: string; redirectUri: string },
+  options?: PinterestClientOptions,
 ): Promise<PinterestTokenResponse> {
-  return tokenRequest(fetchImpl, input, {
-    grant_type: "authorization_code",
-    code: input.code,
-    redirect_uri: input.redirectUri,
-  });
+  return tokenRequest(
+    fetchImpl,
+    input,
+    {
+      grant_type: "authorization_code",
+      code: input.code,
+      redirect_uri: input.redirectUri,
+    },
+    options,
+  );
 }
 
 /**
@@ -130,26 +174,37 @@ export async function exchangePinterestCode(
 export async function refreshPinterestToken(
   fetchImpl: FetchLike,
   input: { appId: string; appSecret: string; refreshToken: string },
+  options?: PinterestClientOptions,
 ): Promise<PinterestTokenResponse> {
-  return tokenRequest(fetchImpl, input, {
-    grant_type: "refresh_token",
-    refresh_token: input.refreshToken,
-  });
+  return tokenRequest(
+    fetchImpl,
+    input,
+    {
+      grant_type: "refresh_token",
+      refresh_token: input.refreshToken,
+    },
+    options,
+  );
 }
 
 export async function fetchPinterestUsername(
   fetchImpl: FetchLike,
   accessToken: string,
+  options?: PinterestClientOptions,
 ): Promise<string | null> {
-  const account = await pinterestRequest<{ username?: string }>(fetchImpl, "/user_account", {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
+  const account = await pinterestRequest<{ username?: string }>(
+    fetchImpl,
+    "/user_account",
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+    options,
+  );
   return account.username ?? null;
 }
 
 export async function listPinterestBoards(
   fetchImpl: FetchLike,
   accessToken: string,
+  options?: PinterestClientOptions,
 ): Promise<PinterestBoard[]> {
   const boards: PinterestBoard[] = [];
   let bookmark: string | undefined;
@@ -162,6 +217,7 @@ export async function listPinterestBoards(
       fetchImpl,
       `/boards?${params.toString()}`,
       { headers: { Authorization: `Bearer ${accessToken}` } },
+      options,
     );
     for (const board of result.items ?? []) {
       if (board.id && board.name) boards.push({ id: board.id, name: board.name });
@@ -176,6 +232,7 @@ export async function createPinterestPin(
   fetchImpl: FetchLike,
   accessToken: string,
   pin: PinterestPinInput,
+  options?: PinterestClientOptions,
 ): Promise<{ remoteId: string; url: string }> {
   const result = await pinterestRequest<{ id: string }>(fetchImpl, "/pins", {
     method: "POST",
@@ -192,6 +249,6 @@ export async function createPinterestPin(
       link: pin.link,
       media_source: { source_type: "image_url", url: pin.imageUrl },
     }),
-  });
+  }, options);
   return { remoteId: result.id, url: `https://www.pinterest.com/pin/${result.id}/` };
 }
