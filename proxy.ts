@@ -6,6 +6,7 @@ const publicPaths = new Set([
   "/api/auth/login",
   "/api/health",
   "/api/integrations/google/callback",
+  "/api/integrations/pinterest/callback",
   "/api/events/ingest",
   "/api/leads/intake",
   "/api/schedules/tick",

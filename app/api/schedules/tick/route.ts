@@ -6,6 +6,7 @@ import { processNextOutboundEmail } from "@/lib/workflows/outbound-email";
 import { dispatchDueSalesFollowups } from "@/lib/workflows/sales-followups";
 import { syncGmailIfStale } from "@/lib/integrations/sync";
 import { dispatchDueSocialPosts } from "@/lib/integrations/meta";
+import { dispatchDuePinterestPins } from "@/lib/integrations/pinterest";
 import {
   bodyScheduleSecret,
   nextRunAfter,
@@ -169,6 +170,13 @@ async function processSchedule(scheduleId: string, now: Date): Promise<TickOutco
  * the Sky Mountain Graphics Facebook Page and Instagram. Per-item
  * failures stay scheduled, are flagged for the owner, and retry on a
  * later tick; per-channel event keys keep a retry from double-posting.
+ *
+ * Pinterest (dispatchDuePinterestPins) rides the same tick as its own
+ * isolated ancillary: due items for a business with a connected
+ * Pinterest account also publish as Pins. It runs independently of
+ * the Meta dispatch — a Pinterest failure never blocks Facebook or
+ * Instagram, and its retry window covers items Meta already flipped
+ * to 'published'.
  */
 export async function POST(request: Request) {
   let body: unknown = null;
@@ -235,6 +243,14 @@ export async function POST(request: Request) {
     } catch (error) {
       socialError = error instanceof Error ? error.message.slice(0, 300) : "Social post dispatch failed.";
     }
+    let pinterestPublished = 0;
+    let pinterestError: string | undefined;
+    try {
+      const pinterest = await dispatchDuePinterestPins();
+      pinterestPublished = pinterest.published;
+    } catch (error) {
+      pinterestError = error instanceof Error ? error.message.slice(0, 300) : "Pinterest dispatch failed.";
+    }
     return NextResponse.json({
       ok: true,
       processed: outcomes.length,
@@ -242,11 +258,13 @@ export async function POST(request: Request) {
       outbound_processed: outboundProcessed,
       sales_followups_created: salesFollowupsCreated,
       social_published: socialPublished,
+      pinterest_published: pinterestPublished,
       ...(gmailSyncSeen !== undefined ? { gmail_sync_seen: gmailSyncSeen } : {}),
       ...(gmailSyncError ? { gmail_sync_error: gmailSyncError } : {}),
       ...(outboundError ? { outbound_error: outboundError } : {}),
       ...(followupsError ? { followups_error: followupsError } : {}),
       ...(socialError ? { social_error: socialError } : {}),
+      ...(pinterestError ? { pinterest_error: pinterestError } : {}),
     });
   } catch (error) {
     return apiErrorFrom(error, "Could not process due schedules.", 500);

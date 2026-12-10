@@ -1,0 +1,197 @@
+/**
+ * Pinterest API v5 client (pure HTTP layer).
+ *
+ * Kept free of database and Next.js imports so it can be unit-tested
+ * with a mock fetch, mirroring proxmox-client.ts / wordpress-client.ts.
+ * Connection storage, token refresh persistence and the due-post
+ * dispatcher live in pinterest.ts.
+ *
+ * OAuth is the authorization-code flow against the "CompanyOS"
+ * Pinterest developer app. Access tokens last ~30 days; refresh
+ * tokens last ~60 days and ROTATE on every use, so callers must
+ * persist the refresh token returned by every token response.
+ * Trial-access Pins are sandbox-only (visible to the creator);
+ * Standard access makes them public. The API calls are identical
+ * either way, so nothing here branches on the access tier.
+ */
+
+export const PINTEREST_SCOPES = [
+  "pins:read",
+  "pins:write",
+  "boards:read",
+  "boards:write",
+  "user_accounts:read",
+] as const;
+
+const API_BASE = "https://api.pinterest.com/v5";
+
+export type PinterestTokenResponse = {
+  access_token: string;
+  refresh_token?: string;
+  token_type?: string;
+  expires_in: number;
+  refresh_token_expires_in?: number;
+  scope?: string;
+};
+
+export type PinterestBoard = {
+  id: string;
+  name: string;
+};
+
+export type PinterestPinInput = {
+  boardId: string;
+  title: string;
+  description: string;
+  link: string;
+  imageUrl: string;
+};
+
+export type FetchLike = typeof fetch;
+
+export function buildPinterestAuthorizationUrl(input: {
+  appId: string;
+  redirectUri: string;
+  state: string;
+}): string {
+  const params = new URLSearchParams({
+    client_id: input.appId,
+    redirect_uri: input.redirectUri,
+    response_type: "code",
+    scope: PINTEREST_SCOPES.join(","),
+    state: input.state,
+  });
+  return `https://www.pinterest.com/oauth/?${params.toString()}`;
+}
+
+type PinterestErrorBody = { code?: number; message?: string };
+
+async function pinterestRequest<T>(
+  fetchImpl: FetchLike,
+  path: string,
+  init: RequestInit,
+): Promise<T> {
+  const response = await fetchImpl(`${API_BASE}${path}`, { ...init, cache: "no-store" });
+  const body = await response.text();
+  let parsed: unknown = null;
+  try {
+    parsed = body ? JSON.parse(body) : null;
+  } catch {
+    parsed = body;
+  }
+  if (!response.ok) {
+    const detail =
+      parsed && typeof parsed === "object" && "message" in parsed
+        ? (parsed as PinterestErrorBody).message
+        : typeof parsed === "string"
+          ? parsed
+          : JSON.stringify(parsed);
+    throw new Error(`Pinterest API ${response.status}: ${String(detail ?? "request failed").slice(0, 400)}`);
+  }
+  return parsed as T;
+}
+
+function basicAuth(appId: string, appSecret: string): string {
+  return `Basic ${Buffer.from(`${appId}:${appSecret}`, "utf8").toString("base64")}`;
+}
+
+async function tokenRequest(
+  fetchImpl: FetchLike,
+  input: { appId: string; appSecret: string },
+  form: Record<string, string>,
+): Promise<PinterestTokenResponse> {
+  return pinterestRequest<PinterestTokenResponse>(fetchImpl, "/oauth/token", {
+    method: "POST",
+    headers: {
+      Authorization: basicAuth(input.appId, input.appSecret),
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams(form).toString(),
+  });
+}
+
+export async function exchangePinterestCode(
+  fetchImpl: FetchLike,
+  input: { appId: string; appSecret: string; code: string; redirectUri: string },
+): Promise<PinterestTokenResponse> {
+  return tokenRequest(fetchImpl, input, {
+    grant_type: "authorization_code",
+    code: input.code,
+    redirect_uri: input.redirectUri,
+  });
+}
+
+/**
+ * Refresh an access token. Pinterest rotates the refresh token on
+ * every use: the response carries a NEW refresh_token and the old
+ * one stops working, so the caller must persist the returned pair
+ * before using the access token anywhere else.
+ */
+export async function refreshPinterestToken(
+  fetchImpl: FetchLike,
+  input: { appId: string; appSecret: string; refreshToken: string },
+): Promise<PinterestTokenResponse> {
+  return tokenRequest(fetchImpl, input, {
+    grant_type: "refresh_token",
+    refresh_token: input.refreshToken,
+  });
+}
+
+export async function fetchPinterestUsername(
+  fetchImpl: FetchLike,
+  accessToken: string,
+): Promise<string | null> {
+  const account = await pinterestRequest<{ username?: string }>(fetchImpl, "/user_account", {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  return account.username ?? null;
+}
+
+export async function listPinterestBoards(
+  fetchImpl: FetchLike,
+  accessToken: string,
+): Promise<PinterestBoard[]> {
+  const boards: PinterestBoard[] = [];
+  let bookmark: string | undefined;
+  // Bound the paging: a business account has a handful of boards, and
+  // the dispatcher only needs to resolve one board by name.
+  for (let page = 0; page < 5; page += 1) {
+    const params = new URLSearchParams({ page_size: "100" });
+    if (bookmark) params.set("bookmark", bookmark);
+    const result = await pinterestRequest<{ items?: PinterestBoard[]; bookmark?: string }>(
+      fetchImpl,
+      `/boards?${params.toString()}`,
+      { headers: { Authorization: `Bearer ${accessToken}` } },
+    );
+    for (const board of result.items ?? []) {
+      if (board.id && board.name) boards.push({ id: board.id, name: board.name });
+    }
+    bookmark = result.bookmark;
+    if (!bookmark) break;
+  }
+  return boards;
+}
+
+export async function createPinterestPin(
+  fetchImpl: FetchLike,
+  accessToken: string,
+  pin: PinterestPinInput,
+): Promise<{ remoteId: string; url: string }> {
+  const result = await pinterestRequest<{ id: string }>(fetchImpl, "/pins", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      board_id: pin.boardId,
+      // Pinterest caps Pin titles at 100 characters and descriptions
+      // at 500; truncate here so a long caption never fails the call.
+      title: pin.title.slice(0, 100),
+      description: pin.description.slice(0, 500),
+      link: pin.link,
+      media_source: { source_type: "image_url", url: pin.imageUrl },
+    }),
+  });
+  return { remoteId: result.id, url: `https://www.pinterest.com/pin/${result.id}/` };
+}
