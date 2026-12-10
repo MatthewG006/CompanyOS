@@ -7,6 +7,7 @@ import {
   exchangePinterestCode,
   fetchPinterestUsername,
   listPinterestBoards,
+  normalizePinterestApiBaseUrl,
   refreshPinterestToken,
 } from "../lib/integrations/pinterest-client.ts";
 
@@ -222,4 +223,74 @@ test("Marketing playbook knows captions double as Pin descriptions", () => {
   assert.match(schema, /also publish to Pinterest as Pins/);
   assert.match(schema, /playbook NOT LIKE '%Pinterest%'/);
   assert.match(seed, /also publish to Pinterest as Pins/);
+});
+
+test("API base URL defaults to production and normalizes sandbox overrides", () => {
+  assert.equal(normalizePinterestApiBaseUrl(undefined), "https://api.pinterest.com/v5");
+  assert.equal(normalizePinterestApiBaseUrl(""), "https://api.pinterest.com/v5");
+  assert.equal(normalizePinterestApiBaseUrl("not-a-url"), "https://api.pinterest.com/v5");
+  assert.equal(
+    normalizePinterestApiBaseUrl("https://api-sandbox.pinterest.com"),
+    "https://api-sandbox.pinterest.com/v5",
+  );
+  assert.equal(
+    normalizePinterestApiBaseUrl("https://api-sandbox.pinterest.com/"),
+    "https://api-sandbox.pinterest.com/v5",
+  );
+  assert.equal(
+    normalizePinterestApiBaseUrl("https://api-sandbox.pinterest.com/v5"),
+    "https://api-sandbox.pinterest.com/v5",
+  );
+});
+
+test("sandbox base URL applies to token exchange, refresh, boards and pin creation", async () => {
+  // Pinterest tokens are environment-bound: a Sandbox token is minted
+  // at api-sandbox.../v5/oauth/token, so every call must share the base.
+  const sandbox = { baseUrl: "https://api-sandbox.pinterest.com" };
+  const { calls, fetchImpl } = mockFetch([
+    { body: { access_token: "at-s", refresh_token: "rt-s", expires_in: 2592000 } },
+    { body: { access_token: "at-s2", refresh_token: "rt-s2", expires_in: 2592000 } },
+    { body: { items: [{ id: "b1", name: "Graphic Design" }] } },
+    { body: { id: "pin-s" } },
+    { body: { username: "skymountaingraphics" } },
+  ]);
+  await exchangePinterestCode(fetchImpl, {
+    appId: "app-123", appSecret: "secret-xyz", code: "code-1",
+    redirectUri: "https://companyos.skymountaincloud.com/api/integrations/pinterest/callback",
+  }, sandbox);
+  await refreshPinterestToken(fetchImpl, {
+    appId: "app-123", appSecret: "secret-xyz", refreshToken: "rt-s",
+  }, sandbox);
+  await listPinterestBoards(fetchImpl, "at-s2", sandbox);
+  await createPinterestPin(fetchImpl, "at-s2", {
+    boardId: "b1", title: "t", description: "d",
+    link: "https://example.com", imageUrl: "https://example.com/i.jpg",
+  }, sandbox);
+  await fetchPinterestUsername(fetchImpl, "at-s2", sandbox);
+  assert.deepEqual(calls.map((call) => call.url.split("?")[0]), [
+    "https://api-sandbox.pinterest.com/v5/oauth/token",
+    "https://api-sandbox.pinterest.com/v5/oauth/token",
+    "https://api-sandbox.pinterest.com/v5/boards",
+    "https://api-sandbox.pinterest.com/v5/pins",
+    "https://api-sandbox.pinterest.com/v5/user_account",
+  ]);
+});
+
+test("adapter reads PINTEREST_API_BASE_URL and passes it to every Pinterest call", () => {
+  const adapter = read("../lib/integrations/pinterest.ts");
+  assert.match(adapter, /process\.env\.PINTEREST_API_BASE_URL/);
+  // exchange, username, refresh, boards, create pin
+  assert.equal(adapter.match(/baseUrl: pinterestApiBaseUrl\(\)|\{ baseUrl \}/g)?.length, 5);
+});
+
+test("a failed Pin cools down instead of retrying every tick", () => {
+  const adapter = read("../lib/integrations/pinterest.ts");
+  assert.match(adapter, /FAILURE_COOLDOWN_HOURS = 6/);
+  assert.match(adapter, /f\.event_type='content_item_publish_failed'/);
+  assert.match(adapter, /f\.payload->>'content_item_id'=ci\.id::text/);
+  assert.match(adapter, /f\.payload->>'channel'='pinterest'/);
+  assert.match(adapter, /f\.created_at > NOW\(\) - \(\$4 \|\| ' hours'\)::interval/);
+  // Retry window and success idempotency are untouched by the cooldown.
+  assert.match(adapter, /RETRY_WINDOW_DAYS = 7/);
+  assert.match(adapter, /NOT EXISTS \(SELECT 1 FROM events e WHERE e\.idempotency_key='social:' \|\| ci\.id \|\| ':pinterest'\)/);
 });
