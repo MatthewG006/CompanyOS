@@ -751,7 +751,7 @@ if (useDatabaseMode) {
             // this, an agent asked for an image reaches for Codex's
             // built-in image tool, which the sandbox's approval policy
             // ("never") always refuses.
-            canGenerateImagesFallback ? `You have NO direct image-generation tool here (the built-in one is disabled). To create an image, return a proposed_actions entry {"type":"generate_image","prompt":"<full image description>","count":1,"purpose":"social post","reason":"<why>"}.` : "",
+            canGenerateImagesFallback ? `You have NO direct image-generation tool here (the built-in one is disabled). To create an image, return a proposed_actions entry {"type":"generate_image","prompt":"<full image description>","count":1,"purpose":"social post","reason":"<why>"}. VARIETY RULE: do not repeat the same scene, subject, setting, activity, or composition as any image described in the task or context; deliberately vary subject, setting, activity, and camera angle, and if a similar image was proposed or used in the last 30 days, choose a different concept entirely.` : "",
             `Return one JSON object: {"summary":"...","work_completed":[],"evidence":[],"risks":[],"next_actions":[],"proposed_actions":[]}`,
           ].filter(Boolean).join("\n");
 

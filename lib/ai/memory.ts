@@ -56,10 +56,42 @@ export async function loadAgentMemory(projectId: string | null, requestedScopes:
   }
 
   if (scopes.has("content")) {
-    const result = await query<{ content_item_id: string; type: string; title: string; caption: string; status: string; image_url: string; image_options: string[]; scheduled_for: string | null }>(`SELECT ci.id AS content_item_id,ci.type,LEFT(ci.title,160) AS title,LEFT(ci.caption,600) AS caption,ci.status,ci.image_url,ci.image_options,ci.scheduled_for::text
+    const result = await query<{ content_item_id: string; type: string; title: string; caption: string; status: string; image_url: string; image_options: string[]; scheduled_for: string | null; image_prompt: string }>(`SELECT ci.id AS content_item_id,ci.type,LEFT(ci.title,160) AS title,LEFT(ci.caption,600) AS caption,ci.status,ci.image_url,ci.image_options,ci.scheduled_for::text,LEFT(ci.image_prompt,300) AS image_prompt
       FROM content_items ci WHERE ci.project_id=$1 AND ci.status<>'published'
       ORDER BY ci.updated_at DESC LIMIT 10`, [projectId]);
     memory.content_items = result.rows;
+
+    // Recent image history so Marketing stops re-proposing the same
+    // scene: generate_image prompts live only in approvals.payload
+    // (proposals never write image_prompt onto the content item), and
+    // planner items carry their own image_prompt. Union both sources,
+    // newest first, regardless of published status. Tolerate a missing
+    // approvals payload column on an unmigrated database.
+    try {
+      const history = await query<{ prompt: string; status: string; created_at: string }>(`
+        SELECT LEFT(prompt,240) AS prompt,status,created_at::date::text AS created_at FROM (
+          SELECT payload->>'prompt' AS prompt,status,created_at
+            FROM approvals
+           WHERE project_id=$1 AND action_type='generate_image'
+             AND COALESCE(payload->>'prompt','')<>''
+          UNION ALL
+          SELECT image_prompt AS prompt,status,updated_at AS created_at
+            FROM content_items
+           WHERE project_id=$1 AND image_prompt<>''
+        ) recent
+        ORDER BY created_at DESC LIMIT 30`, [projectId]);
+      // Collapse near-duplicates (same opening) so repeats already in
+      // the history do not crowd distinct concepts out of the list.
+      const seen = new Set<string>();
+      memory.recent_image_history = history.rows.filter((row) => {
+        const key = row.prompt.toLowerCase().replace(/[^a-z0-9 ]/g, "").slice(0, 60);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }).slice(0, 15);
+    } catch {
+      // approvals payload not migrated yet; content memory still loads.
+    }
   }
 
   if (scopes.has("support") && taskId) {
