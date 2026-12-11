@@ -8,6 +8,7 @@ import {
   fetchPinterestUsername,
   listPinterestBoards,
   normalizePinterestApiBaseUrl,
+  PINTEREST_REQUEST_TIMEOUT_MS,
   refreshPinterestToken,
   resolveOrCreatePinterestBoard,
 } from "../lib/integrations/pinterest-client.ts";
@@ -347,4 +348,60 @@ test("adapter creates the named board when missing; env board id still wins", ()
   assert.match(adapter, /resolveOrCreatePinterestBoard\(/);
   assert.match(adapter, /const pinned = process\.env\[`\$\{business\.envPrefix\}_BOARD_ID`\]\?\.trim\(\);\n {2}if \(pinned\) return pinned;/);
   assert.doesNotMatch(adapter, /not found for/);
+});
+
+test("every Pinterest request carries a timeout signal so a hung call cannot stall the tick", async () => {
+  assert.equal(PINTEREST_REQUEST_TIMEOUT_MS, 10_000);
+  const { calls, fetchImpl } = mockFetch([{ body: { username: "skymountaingraphics" } }]);
+  await fetchPinterestUsername(fetchImpl, "at-1");
+  assert.ok(calls[0].init.signal instanceof AbortSignal, "request must carry an AbortSignal");
+});
+
+test("a hung Pinterest request fails fast with a clear timeout error, never the token", async () => {
+  const hangingFetch = ((_url: string, init: RequestInit = {}) =>
+    new Promise((_resolve, reject) => {
+      init.signal?.addEventListener("abort", () => {
+        const error = new Error("The operation was aborted due to timeout");
+        error.name = "TimeoutError";
+        reject(error);
+      });
+    })) as typeof fetch;
+  await assert.rejects(
+    createPinterestPin(
+      hangingFetch,
+      "at-secret-token",
+      {
+        boardId: "board-1",
+        title: "HOA Website Design",
+        description: "desc",
+        link: "https://www.skymountaingraphics.com/hoa-websites/",
+        imageUrl: "https://www.skymountaingraphics.com/pin.jpg",
+      },
+      { timeoutMs: 10 },
+    ),
+    (error: Error) => {
+      assert.match(error.message, /Pinterest API request timed out after 10ms: POST \/pins/);
+      assert.ok(!error.message.includes("at-secret-token"));
+      return true;
+    },
+  );
+});
+
+test("tick response exposes Pinterest configured/attempted diagnostics", () => {
+  const tick = read("../app/api/schedules/tick/route.ts");
+  assert.match(tick, /pinterest_configured: pinterestConfigured/);
+  assert.match(tick, /pinterest_attempted: pinterestAttempted/);
+  assert.match(tick, /pinterestConfigured = pinterest\.configured/);
+  assert.match(tick, /pinterestAttempted = pinterest\.attempted/);
+});
+
+test("dispatch errors are logged with the business slug instead of swallowed", () => {
+  const adapter = read("../lib/integrations/pinterest.ts");
+  assert.match(adapter, /console\.error\(`\[pinterest\] \$\{business\.slug\}/);
+  assert.match(adapter, /logPinterestError\(business, "dispatch failed", error\)/);
+  assert.match(adapter, /logPinterestError\(business, "stored token load\/decrypt failed", error\)/);
+  // A token that fails to load/decrypt surfaces as reconnect-needed,
+  // not as a silent "not connected" skip.
+  assert.match(adapter, /Stored Pinterest token could not be loaded/);
+  assert.doesNotMatch(adapter, /getStoredToken\(business\.slug\)\.catch\(\(\) => null\)/);
 });

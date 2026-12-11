@@ -109,6 +109,18 @@ function secretName(slug: string): string {
   return `pinterest-oauth:${slug}`;
 }
 
+/**
+ * Dispatch failures used to vanish: per-business errors were caught
+ * and dropped, and a token that failed to load/decrypt looked
+ * exactly like "not connected". Every guarded path now logs with
+ * the business slug (never token material) so Vercel logs show
+ * which stage stopped and why.
+ */
+function logPinterestError(business: PinterestBusiness, context: string, error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error);
+  console.error(`[pinterest] ${business.slug} ${context}: ${message.slice(0, 400)}`);
+}
+
 function toStoredToken(
   token: PinterestTokenResponse,
   existing: StoredPinterestToken | null,
@@ -175,7 +187,10 @@ export async function connectPinterest(business: PinterestBusiness, code: string
     { baseUrl },
   );
   const username = await fetchPinterestUsername(fetch, token.access_token, { baseUrl }).catch(() => null);
-  const existing = await getStoredToken(business.slug).catch(() => null);
+  const existing = await getStoredToken(business.slug).catch((error) => {
+    logPinterestError(business, "existing token load failed during connect", error);
+    return null;
+  });
   await saveStoredToken(business.slug, toStoredToken(token, existing, username));
   await markConnection(
     business,
@@ -212,7 +227,11 @@ export type PinterestConnectionStatus = {
 };
 
 export async function pinterestConnectionStatus(slug: string): Promise<PinterestConnectionStatus> {
-  const stored = await getStoredToken(slug).catch(() => null);
+  const business = pinterestBusiness(slug);
+  const stored = await getStoredToken(slug).catch((error) => {
+    if (business) logPinterestError(business, "token load failed in connection status", error);
+    return null;
+  });
   return {
     slug,
     connected: Boolean(stored?.access_token),
@@ -359,16 +378,35 @@ async function flagReconnectNeeded(business: PinterestBusiness, projectId: strin
       projectId,
     ],
   );
-  await markConnection(business, "error", "Pinterest connection needs attention — reconnect from Communications.", message.slice(0, 400)).catch(() => {});
+  await markConnection(business, "error", "Pinterest connection needs attention — reconnect from Communications.", message.slice(0, 400)).catch(
+    (error) => logPinterestError(business, "marking connection errored failed", error),
+  );
 }
 
 async function dispatchBusinessPins(business: PinterestBusiness): Promise<{ attempted: number; published: number }> {
-  const stored = await getStoredToken(business.slug).catch(() => null);
-  if (!stored) return { attempted: 0, published: 0 };
-
   const project = await query<{ id: string }>(`SELECT id FROM projects WHERE slug=$1 LIMIT 1`, [business.slug]);
   const projectId = project.rows[0]?.id;
-  if (!projectId) return { attempted: 0, published: 0 };
+  if (!projectId) {
+    logPinterestError(business, "dispatch skipped", new Error(`No project row for slug ${business.slug}.`));
+    return { attempted: 0, published: 0 };
+  }
+
+  let stored: StoredPinterestToken | null;
+  try {
+    stored = await getStoredToken(business.slug);
+  } catch (error) {
+    // A stored token that cannot be loaded/decrypted is NOT the same
+    // as "not connected": surface it like a dead token instead of
+    // silently skipping every tick.
+    logPinterestError(business, "stored token load/decrypt failed", error);
+    await flagReconnectNeeded(
+      business,
+      projectId,
+      `Stored Pinterest token could not be loaded: ${error instanceof Error ? error.message : "unknown error"}`,
+    );
+    return { attempted: 0, published: 0 };
+  }
+  if (!stored) return { attempted: 0, published: 0 };
 
   const due = await query<DueItem>(
     `SELECT ci.id,ci.project_id,ci.title,ci.caption,ci.image_url,bk.website_url,bk.tagline
@@ -398,6 +436,7 @@ async function dispatchBusinessPins(business: PinterestBusiness): Promise<{ atte
     accessToken = await getValidAccessToken(business);
     boardId = await resolveBoardId(business, accessToken, due.rows[0]?.tagline);
   } catch (error) {
+    logPinterestError(business, "access token / board resolution failed", error);
     await flagReconnectNeeded(business, projectId, error instanceof Error ? error.message : "Pinterest connection failed.");
     return { attempted: due.rows.length, published: 0 };
   }
@@ -434,6 +473,7 @@ async function dispatchBusinessPins(business: PinterestBusiness): Promise<{ atte
       // A Pin failure never touches the item's status: Facebook and
       // Instagram publishing and the 'published' flip proceed exactly
       // as before, and the Pin retries on a later tick.
+      logPinterestError(business, `pin creation failed for item ${item.id}`, error);
       await flagPinFailure(item, error instanceof Error ? error.message : "Pin creation failed.");
     }
   }
@@ -462,10 +502,11 @@ export async function dispatchDuePinterestPins(): Promise<PinterestDispatchResul
       const result = await dispatchBusinessPins(business);
       attempted += result.attempted;
       published += result.published;
-    } catch {
+    } catch (error) {
       // Isolated per business: one account's failure (e.g. a revoked
       // token surfacing outside the guarded paths) must not stop the
-      // other business or the tick.
+      // other business or the tick — but it must not vanish either.
+      logPinterestError(business, "dispatch failed", error);
     }
   }
   return { configured: true, attempted, published };

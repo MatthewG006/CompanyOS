@@ -244,10 +244,14 @@ export async function POST(request: Request) {
       socialError = error instanceof Error ? error.message.slice(0, 300) : "Social post dispatch failed.";
     }
     let pinterestPublished = 0;
+    let pinterestConfigured = false;
+    let pinterestAttempted = 0;
     let pinterestError: string | undefined;
     try {
       const pinterest = await dispatchDuePinterestPins();
       pinterestPublished = pinterest.published;
+      pinterestConfigured = pinterest.configured;
+      pinterestAttempted = pinterest.attempted;
     } catch (error) {
       pinterestError = error instanceof Error ? error.message.slice(0, 300) : "Pinterest dispatch failed.";
     }
@@ -259,6 +263,8 @@ export async function POST(request: Request) {
       sales_followups_created: salesFollowupsCreated,
       social_published: socialPublished,
       pinterest_published: pinterestPublished,
+      pinterest_configured: pinterestConfigured,
+      pinterest_attempted: pinterestAttempted,
       ...(gmailSyncSeen !== undefined ? { gmail_sync_seen: gmailSyncSeen } : {}),
       ...(gmailSyncError ? { gmail_sync_error: gmailSyncError } : {}),
       ...(outboundError ? { outbound_error: outboundError } : {}),
