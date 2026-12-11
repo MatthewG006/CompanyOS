@@ -228,10 +228,16 @@ export async function listPinterestBoards(
 ): Promise<PinterestBoard[]> {
   const boards: PinterestBoard[] = [];
   let bookmark: string | undefined;
-  // Bound the paging: a business account has a handful of boards, and
-  // the dispatcher only needs to resolve one board by name.
-  for (let page = 0; page < 5; page += 1) {
-    const params = new URLSearchParams({ page_size: "100" });
+  const seenBookmarks = new Set<string>();
+  // Follow the bookmark cursor until exhausted (bounded at 20 pages
+  // of 250 — far past any real account, and a repeated bookmark
+  // breaks the loop instead of spinning). privacy=ALL is explicit:
+  // without it the Sandbox list silently omits boards it created
+  // (secret-visibility), so resolve saw "no boards", tried to
+  // create, and 400'd forever with "You already have a board with
+  // this name!". ALL returns everything the token's scopes allow.
+  for (let page = 0; page < 20; page += 1) {
+    const params = new URLSearchParams({ page_size: "250", privacy: "ALL" });
     if (bookmark) params.set("bookmark", bookmark);
     const result = await pinterestRequest<{ items?: PinterestBoard[]; bookmark?: string }>(
       fetchImpl,
@@ -243,7 +249,8 @@ export async function listPinterestBoards(
       if (board.id && board.name) boards.push({ id: board.id, name: board.name });
     }
     bookmark = result.bookmark;
-    if (!bookmark) break;
+    if (!bookmark || seenBookmarks.has(bookmark)) break;
+    seenBookmarks.add(bookmark);
   }
   return boards;
 }
@@ -262,6 +269,10 @@ export async function createPinterestBoard(
     },
     body: JSON.stringify({
       name: board.name.slice(0, 100),
+      // Explicit PUBLIC: a board created with default/secret
+      // visibility is invisible to boards:read (no _secret scopes)
+      // and unpinnable, yet still blocks the name on re-create.
+      privacy: "PUBLIC",
       ...(board.description ? { description: board.description.slice(0, 500) } : {}),
     }),
   }, options);
@@ -272,8 +283,17 @@ export async function createPinterestBoard(
  * Resolve a board by name, creating it when missing. The Sandbox
  * environment starts with no boards at all (Trial access), and a
  * production board can be renamed or deleted, so a missing board
- * self-heals instead of failing every dispatch. A 409 from create
- * means a concurrent tick created it first: re-list and use that.
+ * self-heals instead of failing every dispatch.
+ *
+ * Already-exists handling: a concurrent tick racing the create
+ * gets 409, and the Sandbox answers 400 "Try a different name.
+ * You already have a board with this name!" when the board exists
+ * but the list call cannot see it (secret visibility vs the
+ * token's scopes). Either way: re-list (paginated, privacy=ALL)
+ * and use the board if it now shows. If it still does not show,
+ * fall back to a distinctly named public board
+ * ("<name> (CompanyOS)") so dispatch proceeds instead of failing
+ * every tick forever; the fallback is reused on later ticks.
  */
 export async function resolveOrCreatePinterestBoard(
   fetchImpl: FetchLike,
@@ -281,22 +301,37 @@ export async function resolveOrCreatePinterestBoard(
   board: { name: string; description?: string },
   options?: PinterestClientOptions,
 ): Promise<string> {
-  const wanted = board.name.trim().toLowerCase();
-  const find = async () => {
+  const findByName = async (name: string) => {
+    const wanted = name.trim().toLowerCase();
     const boards = await listPinterestBoards(fetchImpl, accessToken, options);
     return boards.find((candidate) => candidate.name.trim().toLowerCase() === wanted);
   };
-  const existing = await find();
+  const existing = await findByName(board.name);
   if (existing) return existing.id;
   try {
     const created = await createPinterestBoard(fetchImpl, accessToken, board, options);
     return created.id;
   } catch (error) {
-    if (error instanceof Error && /Pinterest API 409\b/.test(error.message)) {
-      const raced = await find();
-      if (raced) return raced.id;
-    }
-    throw error;
+    const message = error instanceof Error ? error.message : "";
+    const alreadyExists =
+      /Pinterest API 409\b/.test(message) ||
+      (/Pinterest API 400\b/.test(message) && /already have a board|already exists/i.test(message));
+    if (!alreadyExists) throw error;
+    const raced = await findByName(board.name);
+    if (raced) return raced.id;
+    const fallbackName = `${board.name} (CompanyOS)`.slice(0, 100);
+    const fallbackExisting = await findByName(fallbackName);
+    if (fallbackExisting) return fallbackExisting.id;
+    console.warn(
+      `[pinterest] board "${board.name}" exists but is not listable; using fallback board "${fallbackName}"`,
+    );
+    const fallback = await createPinterestBoard(
+      fetchImpl,
+      accessToken,
+      { ...board, name: fallbackName },
+      options,
+    );
+    return fallback.id;
   }
 }
 

@@ -312,6 +312,7 @@ test("missing board is created, then the pin posts to it", async () => {
   assert.equal(calls[1].init.method, "POST");
   assert.deepEqual(JSON.parse(String(calls[1].init.body)), {
     name: "Graphic Design",
+    privacy: "PUBLIC",
     description: "The peak of creativity",
   });
   const remote = await createPinterestPin(fetchImpl, "at-1", {
@@ -341,6 +342,51 @@ test("create race (409) re-lists and uses the board the other tick made", async 
   const boardId = await resolveOrCreatePinterestBoard(fetchImpl, "at-1", { name: "Graphic Design" });
   assert.equal(boardId, "b-raced");
   assert.equal(calls.length, 3);
+});
+
+test("board list asks for privacy=ALL and resolve finds a board on page 2", async () => {
+  const { calls, fetchImpl } = mockFetch([
+    { body: { items: [{ id: "b1", name: "Web Design" }], bookmark: "page-2" } },
+    { body: { items: [{ id: "b2", name: "Graphic Design" }] } },
+  ]);
+  const boardId = await resolveOrCreatePinterestBoard(fetchImpl, "at-1", { name: "Graphic Design" });
+  assert.equal(boardId, "b2");
+  assert.equal(calls.length, 2);
+  for (const call of calls) {
+    const url = new URL(call.url);
+    assert.equal(url.searchParams.get("privacy"), "ALL");
+    assert.equal(url.searchParams.get("page_size"), "250");
+  }
+  assert.equal(new URL(calls[1].url).searchParams.get("bookmark"), "page-2");
+});
+
+test("sandbox create 400 already-exists re-lists and uses the found board", async () => {
+  const { calls, fetchImpl } = mockFetch([
+    { body: { items: [] } },
+    { status: 400, body: { code: 17, message: "Try a different name. You already have a board with this name!" } },
+    { body: { items: [{ id: "b-sandbox", name: "Graphic Design" }] } },
+  ]);
+  const boardId = await resolveOrCreatePinterestBoard(fetchImpl, "at-1", { name: "Graphic Design" });
+  assert.equal(boardId, "b-sandbox");
+  assert.equal(calls.length, 3);
+});
+
+test("create 400 and board still unlistable falls back to a CompanyOS board", async () => {
+  const { calls, fetchImpl } = mockFetch([
+    { body: { items: [] } },
+    { status: 400, body: { code: 17, message: "Try a different name. You already have a board with this name!" } },
+    { body: { items: [] } },
+    { body: { items: [] } },
+    { body: { id: "b-fallback", name: "Graphic Design (CompanyOS)" } },
+  ]);
+  const boardId = await resolveOrCreatePinterestBoard(fetchImpl, "at-1", { name: "Graphic Design" });
+  assert.equal(boardId, "b-fallback");
+  assert.equal(calls.length, 5);
+  assert.equal(calls[4].init.method, "POST");
+  assert.deepEqual(JSON.parse(String(calls[4].init.body)), {
+    name: "Graphic Design (CompanyOS)",
+    privacy: "PUBLIC",
+  });
 });
 
 test("adapter creates the named board when missing; env board id still wins", () => {
