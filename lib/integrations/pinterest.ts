@@ -363,6 +363,17 @@ async function flagPinFailure(item: DueItem, message: string): Promise<void> {
   );
 }
 
+async function clearPinFailureAttention(item: DueItem): Promise<void> {
+  // Mirror of the Meta dispatcher: a Pin that eventually lands makes
+  // its earlier failure attention item stale — dismiss it.
+  const title = `Pinterest post failed to publish: ${item.title}`.slice(0, 300);
+  await query(
+    `UPDATE attention_items SET status='dismissed',updated_at=NOW()
+     WHERE attention_type='social_publish_failed' AND title=$1 AND project_id=$2 AND status='open'`,
+    [title, item.project_id],
+  );
+}
+
 async function flagReconnectNeeded(business: PinterestBusiness, projectId: string, message: string): Promise<void> {
   const title = `Pinterest reconnect needed: ${business.label}`.slice(0, 300);
   await query(
@@ -469,6 +480,7 @@ async function dispatchBusinessPins(business: PinterestBusiness): Promise<{ atte
         ],
       );
       published += 1;
+      await clearPinFailureAttention(item);
     } catch (error) {
       // A Pin failure never touches the item's status: Facebook and
       // Instagram publishing and the 'published' flip proceed exactly

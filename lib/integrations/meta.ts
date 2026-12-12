@@ -193,6 +193,19 @@ async function flagPublishFailure(item: DueItem, channel: "facebook" | "instagra
   );
 }
 
+async function clearPublishFailureAttention(item: DueItem): Promise<void> {
+  // A transient channel failure (e.g. Instagram media still processing)
+  // raises an open attention item; once a retry lands and the item is
+  // published, that item is stale — dismiss it so the owner only sees
+  // failures that still need action.
+  const title = `Social post failed to publish: ${item.title}`.slice(0, 300);
+  await query(
+    `UPDATE attention_items SET status='dismissed',updated_at=NOW()
+     WHERE attention_type='social_publish_failed' AND title=$1 AND project_id=$2 AND status='open'`,
+    [title, item.project_id],
+  );
+}
+
 export type SocialDispatchResult = {
   configured: boolean;
   attempted: number;
@@ -248,6 +261,7 @@ async function dispatchProjectDuePosts(config: MetaProjectConfig): Promise<{ att
         ],
       );
       published += 1;
+      await clearPublishFailureAttention(item);
     }
   }
   return { attempted: due.rows.length, published };

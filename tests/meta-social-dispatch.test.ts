@@ -88,3 +88,13 @@ test("the token is read from env and never logged or stored in the database", ()
   assert.match(meta, /process\.env/);
   assert.doesNotMatch(meta, /console\.log/);
 });
+
+test("a successful retry dismisses the stale publish-failed attention item", () => {
+  const meta = read("../lib/integrations/meta.ts");
+  assert.match(meta, /clearPublishFailureAttention\(item\)/);
+  assert.match(meta, /UPDATE attention_items SET status='dismissed'/);
+  assert.match(meta, /attention_type='social_publish_failed' AND title=\$1 AND project_id=\$2 AND status='open'/);
+  const pinterest = read("../lib/integrations/pinterest.ts");
+  assert.match(pinterest, /clearPinFailureAttention\(item\)/);
+  assert.match(pinterest, /Pinterest post failed to publish: \$\{item\.title\}/);
+});
