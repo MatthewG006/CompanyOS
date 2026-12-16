@@ -206,8 +206,18 @@ async function sliceEvents(): Promise<EventItem[]> {
 
 async function sliceApprovals(): Promise<Approval[]> {
   if ((await dbSource()) === "demo") return demoApprovals;
-  return (await query<Approval>(`SELECT a.id,p.name AS project_name,a.requested_by,a.action,a.risk_level,a.reason,a.status,a.action_type,a.payload,a.created_at::text
-      FROM approvals a LEFT JOIN projects p ON p.id=a.project_id WHERE a.status='pending' ORDER BY a.created_at DESC LIMIT 25`)).rows;
+  // Enrich approvals that name a content item (schedule_content_item,
+  // generate_image) with the item's title/caption/visual/options so the
+  // approval card shows the actual generated image before the owner
+  // approves scheduling or publishing — not just a prompt or bare URL.
+  return (await query<Approval>(`SELECT a.id,p.name AS project_name,a.requested_by,a.action,a.risk_level,a.reason,a.status,a.action_type,
+      CASE WHEN ci.id IS NULL THEN a.payload ELSE a.payload || jsonb_build_object(
+        'content_title',ci.title,'content_caption',ci.caption,
+        'content_image_url',ci.image_url,'content_image_options',ci.image_options) END AS payload,
+      a.created_at::text
+      FROM approvals a LEFT JOIN projects p ON p.id=a.project_id
+      LEFT JOIN content_items ci ON ci.id::text=a.payload->>'content_item_id' AND ci.project_id=a.project_id
+      WHERE a.status='pending' ORDER BY a.created_at DESC LIMIT 25`)).rows;
 }
 
 async function sliceIntegrations(): Promise<IntegrationConnection[]> {
