@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import { getAgentTool } from "@/lib/ai/tool-registry";
 import { recordDroppedProposals } from "@/lib/ai/proposal-drops";
+import { formatCompanyEmail } from "@/lib/email-signature";
 
 type ProposedAction = { type?: unknown; title?: unknown; priority?: unknown; reason?: unknown; status?: unknown; assignee_agent_id?: unknown };
 
@@ -100,7 +101,7 @@ export async function recordAgentProposals(client: PoolClient, runId: string, re
         }
         const postalAddress = process.env.COMPANYOS_POSTAL_ADDRESS?.trim();
         if (!postalAddress) { await client.query("DELETE FROM approvals WHERE id=$1", [result.rows[0].id]); continue; }
-        const finalBody = `${payload.body}\n\n${postalAddress}\nTo stop receiving these emails, reply with “unsubscribe”.`;
+        const finalBody = formatCompanyEmail(String(payload.body), postalAddress);
         const target = await client.query<{ id: string }>(
           `SELECT c.id FROM contacts c JOIN sales_leads l ON l.contact_id=c.id
            WHERE l.project_id=$1 AND l.stage IN ('new','qualified','proposal') AND LOWER(c.email)=LOWER($2)

@@ -54,6 +54,11 @@ async function closeTaskForFinishedRun(pool, taskId) {
   );
 }
 
+function formatCompanyEmail(body, postalAddress) {
+  const cleaned = body.trim().replace(/\s*Matthew\s+Sky Mountain Graphics\s+The peak of creativity\s*\(786\)\s*353-5194\s*$/i, "").trim();
+  return `${cleaned}\n\nMatthew\nSky Mountain Graphics\nThe peak of creativity\n(786) 353-5194\n${postalAddress}\nTo stop receiving these emails, reply with “unsubscribe”.`;
+}
+
 let stopping = false;
 process.on("SIGINT", () => { stopping = true; });
 process.on("SIGTERM", () => { stopping = true; });
@@ -1204,7 +1209,7 @@ if (useDatabaseMode) {
                         await pool.query("DELETE FROM approvals WHERE id=$1", [approvalId]);
                         continue;
                       }
-                      const finalBody = `${body}\n\n${postalAddress}\nTo stop receiving these emails, reply with “unsubscribe”.`;
+                      const finalBody = formatCompanyEmail(body, postalAddress);
                       const target = await pool.query(
                         `SELECT c.id FROM contacts c JOIN sales_leads l ON l.contact_id=c.id
                          WHERE l.project_id=$1 AND l.stage IN ('new','qualified','proposal') AND LOWER(c.email)=LOWER($2)
