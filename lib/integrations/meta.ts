@@ -137,12 +137,78 @@ async function publishInstagramPhoto(
   return { remoteId: published.id, url: media.permalink ?? `https://www.instagram.com/p/${published.id}` };
 }
 
+async function pageAccessToken(config: MetaConfig): Promise<string> {
+  const page = await graphGet<{ access_token?: string }>(config, `/${config.pageId}?fields=access_token`);
+  if (!page.access_token) throw new Error("Meta Graph: no Page access token available for this Page.");
+  return page.access_token;
+}
+
+/**
+ * Carousel (multi-image) publishing. An item is a carousel when its
+ * image_urls list holds 2+ slides; a single image_url stays a static
+ * photo post. Carousels must never degrade to a single static: if any
+ * slide fails, the channel fails and the item stays scheduled.
+ */
+async function publishFacebookCarousel(
+  config: MetaConfig,
+  imageUrls: string[],
+  caption: string,
+): Promise<{ remoteId: string; url: string }> {
+  const pageToken = await pageAccessToken(config);
+  const attached: Array<{ media_fbid: string }> = [];
+  for (const imageUrl of imageUrls) {
+    const photo = await graphPostWithToken<{ id: string }>(pageToken, `/${config.pageId}/photos`, {
+      url: imageUrl,
+      published: "false",
+    });
+    attached.push({ media_fbid: photo.id });
+  }
+  const result = await graphPostWithToken<{ id: string }>(pageToken, `/${config.pageId}/feed`, {
+    message: caption,
+    attached_media: JSON.stringify(attached),
+  });
+  return { remoteId: result.id, url: `https://www.facebook.com/${result.id}` };
+}
+
+async function publishInstagramCarousel(
+  config: MetaConfig,
+  imageUrls: string[],
+  caption: string,
+): Promise<{ remoteId: string; url: string }> {
+  const childIds: string[] = [];
+  for (const imageUrl of imageUrls) {
+    const child = await graphPost<{ id: string }>(config, `/${config.igUserId}/media`, {
+      image_url: imageUrl,
+      is_carousel_item: "true",
+    });
+    childIds.push(child.id);
+  }
+  const container = await graphPost<{ id: string }>(config, `/${config.igUserId}/media`, {
+    media_type: "CAROUSEL",
+    children: childIds.join(","),
+    caption,
+  });
+  const published = await graphPost<{ id: string }>(config, `/${config.igUserId}/media_publish`, {
+    creation_id: container.id,
+  });
+  const media = await graphGet<{ permalink?: string }>(config, `/${published.id}?fields=permalink`);
+  return { remoteId: published.id, url: media.permalink ?? `https://www.instagram.com/p/${published.id}` };
+}
+
+export function carouselImageUrls(item: { image_urls?: unknown }): string[] {
+  if (!Array.isArray(item.image_urls)) return [];
+  const urls = item.image_urls.filter((u): u is string => typeof u === "string" && u.trim() !== "");
+  return urls.length >= 2 ? urls : [];
+}
+
 type DueItem = {
   id: string;
   project_id: string;
   title: string;
   caption: string;
+  caption_instagram: string;
   image_url: string;
+  image_urls: unknown;
 };
 
 async function channelAlreadyPublished(itemId: string, channel: "facebook" | "instagram"): Promise<boolean> {
@@ -218,18 +284,26 @@ async function dispatchProjectDuePosts(config: MetaProjectConfig): Promise<{ att
   if (!projectId) return { attempted: 0, published: 0 };
 
   const due = await query<DueItem>(
-    `SELECT id,project_id,title,caption,image_url FROM content_items
-     WHERE project_id=$1 AND status='scheduled' AND scheduled_at IS NOT NULL AND scheduled_at <= NOW() AND image_url <> ''
+    `SELECT id,project_id,title,caption,caption_instagram,image_url,image_urls FROM content_items
+     WHERE project_id=$1 AND status='scheduled' AND scheduled_at IS NOT NULL AND scheduled_at <= NOW() AND (image_url <> '' OR jsonb_array_length(image_urls) >= 2)
      ORDER BY scheduled_at ASC LIMIT $2`,
     [projectId, MAX_POSTS_PER_TICK],
   );
 
   let published = 0;
   for (const item of due.rows) {
-    const channels: Array<["facebook" | "instagram", () => Promise<{ remoteId: string; url: string }>]> = [
-      ["facebook", () => publishFacebookPhoto(config, item.image_url, item.caption)],
-      ["instagram", () => publishInstagramPhoto(config, item.image_url, item.caption)],
-    ];
+    const slides = carouselImageUrls(item);
+    const igCaption = item.caption_instagram?.trim() ? item.caption_instagram : item.caption;
+    const channels: Array<["facebook" | "instagram", () => Promise<{ remoteId: string; url: string }>]> =
+      slides.length >= 2
+        ? [
+            ["facebook", () => publishFacebookCarousel(config, slides, item.caption)],
+            ["instagram", () => publishInstagramCarousel(config, slides, igCaption)],
+          ]
+        : [
+            ["facebook", () => publishFacebookPhoto(config, item.image_url, item.caption)],
+            ["instagram", () => publishInstagramPhoto(config, item.image_url, igCaption)],
+          ];
     for (const [channel, publish] of channels) {
       if (await channelAlreadyPublished(item.id, channel)) continue;
       try {

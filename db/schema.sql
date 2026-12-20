@@ -641,6 +641,13 @@ CREATE INDEX IF NOT EXISTS idx_content_items_project_week ON content_items(proje
 -- owner approved for it to go out.
 ALTER TABLE content_items ADD COLUMN IF NOT EXISTS scheduled_at TIMESTAMPTZ;
 
+-- Carousel posts: ordered slide URLs (2+ = carousel on FB/IG, dispatched
+-- as multi-image, never degraded to the single static in image_url).
+-- caption_instagram carries the Instagram caption variant (UTMs differ
+-- per channel); empty falls back to caption.
+ALTER TABLE content_items ADD COLUMN IF NOT EXISTS image_urls JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE content_items ADD COLUMN IF NOT EXISTS caption_instagram TEXT NOT NULL DEFAULT '';
+
 -- Existing synced attention is baseline data. Do not create a backlog of agent work on upgrade.
 INSERT INTO workflow_dispatches (workflow_key, attention_item_id, project_id, status)
 SELECT 'gmail_attention_to_agent_task_v1', ai.id, ai.project_id, 'existing_at_enablement'
