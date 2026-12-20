@@ -29,7 +29,7 @@ test("channel event keys are stable and per channel", () => {
 
 test("the dispatcher only picks due, scheduled SMG items with an image, capped per tick", () => {
   const meta = read("../lib/integrations/meta.ts");
-  assert.match(meta, /status='scheduled' AND scheduled_at IS NOT NULL AND scheduled_at <= NOW\(\) AND image_url <> ''/);
+  assert.match(meta, /status='scheduled' AND scheduled_at IS NOT NULL AND scheduled_at <= NOW\(\) AND \(image_url <> '' OR jsonb_array_length\(image_urls\) >= 2\)/);
   assert.match(meta, /ORDER BY scheduled_at ASC LIMIT \$2/);
   assert.match(meta, /slug=\$1/);
   assert.match(meta, /MAX_POSTS_PER_TICK = 3/);
@@ -97,4 +97,23 @@ test("a successful retry dismisses the stale publish-failed attention item", () 
   const pinterest = read("../lib/integrations/pinterest.ts");
   assert.match(pinterest, /clearPinFailureAttention\(item\)/);
   assert.match(pinterest, /Pinterest post failed to publish: \$\{item\.title\}/);
+});
+
+test("carousel items dispatch as multi-image on both channels, never a single static", () => {
+  const meta = read("../lib/integrations/meta.ts");
+  // Facebook: unpublished slide photos attached to one feed post.
+  assert.match(meta, /publishFacebookCarousel/);
+  assert.match(meta, /published: "false"/);
+  assert.match(meta, /attached_media: JSON\.stringify\(attached\)/);
+  // Instagram: carousel child containers, then a CAROUSEL parent.
+  assert.match(meta, /publishInstagramCarousel/);
+  assert.match(meta, /is_carousel_item: "true"/);
+  assert.match(meta, /media_type: "CAROUSEL"/);
+  assert.match(meta, /children: childIds\.join\(","\),/);
+  // 2+ slides selects the carousel path; per-channel captions.
+  assert.match(meta, /slides\.length >= 2/);
+  assert.match(meta, /caption_instagram/);
+  const schema = read("../db/schema.sql");
+  assert.match(schema, /ADD COLUMN IF NOT EXISTS image_urls JSONB/);
+  assert.match(schema, /ADD COLUMN IF NOT EXISTS caption_instagram TEXT/);
 });
