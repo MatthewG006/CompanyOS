@@ -3,6 +3,7 @@ import { sendGoogleEmail } from "@/lib/integrations/google";
 import { normalizeEmailSignature } from "@/lib/email-signature";
 import { queueFirstResponse } from "@/lib/ai/first-response";
 import { queueTaskExecution } from "@/lib/ai/queue-task-run";
+import { improvementApprovalPayload, parseImprovementProposal } from "@/lib/ai/improvement";
 import {
   createOrUpdateWordPressPage,
   createWordPressPost,
@@ -81,6 +82,13 @@ type AgentActionRequest = {
   workerRepairCommit?: string;
   contentItemId?: string;
   purpose?: "social post" | "website" | "other";
+  area?: string;
+  problem?: string;
+  evidence?: string;
+  expectedImpact?: string;
+  effort?: string;
+  nextStep?: string;
+  dedupeKey?: string;
 };
 
 const CONTENT_TYPES = new Set(["post", "reel", "story", "article"]);
@@ -1332,6 +1340,37 @@ const scheduleContentItemTool: AgentTool = {
   },
 };
 
+const proposeImprovementTool: AgentTool = {
+  actionType: "propose_improvement",
+  permission: "request_improvement_proposal",
+  parseProposal(value) {
+    const parsed = parseImprovementProposal(value);
+    return parsed ? { title: parsed.title, reason: parsed.problem, area: parsed.area, problem: parsed.problem, evidence: parsed.evidence, expectedImpact: parsed.expectedImpact, effort: parsed.effort, nextStep: parsed.nextStep, dedupeKey: parsed.dedupeKey } : null;
+  },
+  approvalPayload(value) {
+    return improvementApprovalPayload({ title: value.title ?? "", area: value.area as never, problem: value.problem ?? "", evidence: value.evidence ?? "", expectedImpact: value.expectedImpact ?? "", effort: value.effort as never, nextStep: value.nextStep ?? "", dedupeKey: value.dedupeKey ?? "" });
+  },
+  approvalLabel(value) {
+    return `Improvement (${value.area}, effort ${value.effort}): ${value.title}`;
+  },
+  async execute(client, projectId, agentId, rawPayload, _runId) {
+    const payload = rawPayload && typeof rawPayload === "object" ? rawPayload as Record<string, unknown> : {};
+    const parsed = parseImprovementProposal({ type: "propose_improvement", ...payload });
+    if (!parsed || !projectId || !agentId) throw new Error("The approved improvement proposal is invalid.");
+    const title = `Improvement: ${parsed.title}`.slice(0, 200);
+    const result = await client.query<{ id: string }>(
+      `INSERT INTO tasks (project_id,agent_id,title,priority,status) VALUES ($1,$2,$3,'normal','todo') RETURNING id`,
+      [projectId, agentId, title],
+    );
+    await queueTaskExecution(client, {
+      projectId, agentId, taskId: result.rows[0].id, title, priority: "normal", source: "owner_approved_improvement",
+      instructions: `Owner-approved improvement (${parsed.area}, effort ${parsed.effort}). Problem: ${parsed.problem} Evidence: ${parsed.evidence} Expected impact: ${parsed.expectedImpact} Do this next step: ${parsed.nextStep} Work only through your normal proposal types; anything external still needs owner approval. Do not re-propose this improvement.`,
+      instructionsHeading: "Approved improvement brief:",
+    });
+    return result.rows[0].id;
+  },
+};
+
 const registry = new Map<string, AgentTool>([
   [scheduleContentItemTool.actionType, scheduleContentItemTool],
   [generateImageTool.actionType, generateImageTool],
@@ -1351,6 +1390,7 @@ const registry = new Map<string, AgentTool>([
   [updateWordPressMenuTool.actionType, updateWordPressMenuTool],
   [manageProxmoxContainerTool.actionType, manageProxmoxContainerTool],
   [repairWorkerTool.actionType, repairWorkerTool],
+  [proposeImprovementTool.actionType, proposeImprovementTool],
 ]);
 
 export function getAgentTool(actionType: unknown) {

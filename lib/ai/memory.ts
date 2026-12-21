@@ -31,6 +31,21 @@ export async function loadAgentMemory(projectId: string | null, requestedScopes:
     } catch {
       // brand_kits not migrated yet on this database; memory still loads.
     }
+
+    // Improvement history (learning loop): prior proposals with the
+    // owner's verdict, so agents dedupe and learn what gets approved.
+    try {
+      const history = await query<{ title: string; area: string; status: string; created_at: string }>(
+        `SELECT LEFT(COALESCE(payload->>'title',action),160) AS title,
+                COALESCE(payload->>'area','') AS area, status,
+                created_at::date::text AS created_at
+           FROM approvals
+          WHERE project_id=$1 AND action_type='propose_improvement'
+          ORDER BY created_at DESC LIMIT 20`, [projectId]);
+      if (history.rows.length) memory.improvement_history = history.rows;
+    } catch {
+      // approvals payload not migrated yet; memory still loads.
+    }
   }
 
   if (scopes.has("tasks")) {

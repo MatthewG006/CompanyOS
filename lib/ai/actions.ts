@@ -78,6 +78,16 @@ export async function recordAgentProposals(client: PoolClient, runId: string, re
     if (tool.actionType === "repair_worker" && run.agent_name?.toLowerCase() !== "devops") continue;
     const request = tool.parseProposal(proposal as Record<string, unknown>);
     if (!request) continue;
+    if (tool.actionType === "propose_improvement") {
+      // Dedupe: same idea already pending/approved, or rejected in the
+      // last 90 days, never reaches the owner twice.
+      const dupe = await client.query(
+        `SELECT 1 FROM approvals WHERE project_id=$1 AND action_type='propose_improvement'
+           AND payload->>'dedupe_key'=$2
+           AND (status IN ('pending','approved') OR (status='rejected' AND decided_at > NOW() - INTERVAL '90 days'))
+         LIMIT 1`, [run.project_id, request.dedupeKey]);
+      if (dupe.rowCount) continue;
+    }
     const directReport = run.direct_reports.find((child) => child.id === request.assigneeAgentId);
     if (tool.actionType === "delegate_task" && !directReport) continue;
     const targetLabel = directReport ? ` → ${directReport.name}` : "";
