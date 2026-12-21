@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 import { sendGoogleEmail } from "@/lib/integrations/google";
+import { normalizeEmailSignature } from "@/lib/email-signature";
 import { queueFirstResponse } from "@/lib/ai/first-response";
 import { queueTaskExecution } from "@/lib/ai/queue-task-run";
 import {
@@ -595,7 +596,7 @@ const sendEmailTool: AgentTool = {
       [message.contact_id, projectId, recipient],
     );
     if (!eligibility.rowCount) throw new Error("Contact is no longer an active lead, email does not match, or the contact opted out.");
-    const sent = await sendGoogleEmail({ idempotencyId: message.id, to: recipient, subject, body });
+    const sent = await sendGoogleEmail({ idempotencyId: message.id, to: recipient, subject, body: normalizeEmailSignature(body) });
     await client.query(`UPDATE outbound_messages SET status='sent',provider_message_id=$2,provider_thread_id=$3,sent_at=NOW(),last_error=NULL WHERE id=$1`, [message.id, sent.id, sent.threadId]);
     await client.query(`INSERT INTO events (project_id,source,event_type,title,severity,payload) VALUES ($1,'sales','sales_email_sent','Approved sales email sent','info',$2::jsonb)`, [projectId, JSON.stringify({ outbound_message_id: message.id, contact_id: message.contact_id, agent_run_id: runId })]);
     return message.id;

@@ -1,6 +1,7 @@
 import { query, transaction } from "@/lib/db";
 import { sendGoogleEmail } from "@/lib/integrations/google";
 import { nextSendWindowStart } from "@/lib/workflows/send-window";
+import { normalizeEmailSignature } from "@/lib/email-signature";
 
 type QueuedEmail = {
   id: string;
@@ -44,7 +45,7 @@ export async function processNextOutboundEmail() {
       return { id: message.id, status: "failed" as const };
     }
 
-    const sent = await sendGoogleEmail({ idempotencyId: message.id, to: message.recipient, subject: message.subject, body: message.body });
+    const sent = await sendGoogleEmail({ idempotencyId: message.id, to: message.recipient, subject: message.subject, body: normalizeEmailSignature(message.body) });
     await transaction(async (client) => {
       await client.query(`UPDATE outbound_messages SET status='sent',provider_message_id=$2,provider_thread_id=$3,
         sent_at=NOW(),updated_at=NOW(),sending_started_at=NULL,last_error=NULL WHERE id=$1 AND status='sending'`, [message.id, sent.id, sent.threadId]);

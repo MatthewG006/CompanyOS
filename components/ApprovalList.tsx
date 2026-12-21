@@ -5,6 +5,7 @@ import { AdminTokenField, useAdminToken } from "./AdminToken";
 import type { Approval } from "@/lib/types";
 import { StatusDot } from "./StatusDot";
 import { approvalPreviewImages } from "@/lib/approval-preview";
+import { normalizeEmailSignature } from "@/lib/email-signature";
 
 // biome-ignore lint/performance/noImgElement: approval image URLs live on arbitrary hosts; next/image needs pre-registered hosts
 const PreviewImage = ({ src, alt }: { src: string; alt: string }) => <img src={src} alt={alt} loading="lazy" />;
@@ -72,7 +73,7 @@ export function ApprovalList({ initial }: { initial: Approval[] }) {
                 <div className="muted">{item.project_name ?? "Company"} · {item.requested_by} · {item.risk_level} risk</div>
                 {item.reason ? <div className="approval-reason">{item.reason}</div> : null}
                 {(item.action_type === "schedule_content_item" || item.action_type === "generate_image" || item.action_type === "create_content_item") && item.payload ? (() => { const previews = item.action_type === "schedule_content_item" ? approvalPreviewImages(item.payload).slice(0, 1) : approvalPreviewImages(item.payload); const caption = String(item.payload.caption || item.payload.content_caption || ""); return <div className="approval-image-preview">{item.payload.content_title ? <div><strong>{String(item.payload.content_title)}</strong></div> : null}{item.action_type === "schedule_content_item" && item.payload.scheduled_at ? <div className="muted">Scheduled for {String(item.payload.scheduled_at)}</div> : null}{previews.length ? <div className="approval-image-grid">{previews.map((url) => <a key={url} href={url} target="_blank" rel="noreferrer"><PreviewImage src={url} alt="Generated image awaiting approval" /></a>)}</div> : <div className="muted">No generated image yet — approving this only queues generation. The actual image will appear on the scheduling approval before anything publishes.</div>}{caption ? <pre>{caption}</pre> : null}{item.action_type === "generate_image" && item.payload.prompt ? <pre>{String(item.payload.prompt)}</pre> : null}</div>; })() : null}
-                {item.action_type === "send_email" && item.payload ? <div className="approval-email-preview"><div><strong>To:</strong> {String(item.payload.to ?? "")}</div><div><strong>Subject:</strong> {String(item.payload.subject ?? "")}</div><pre>{String(item.payload.body ?? "")}</pre></div> : null}
+                {item.action_type === "send_email" && item.payload ? <div className="approval-email-preview"><div><strong>To:</strong> {String(item.payload.to ?? "")}</div><div><strong>Subject:</strong> {String(item.payload.subject ?? "")}</div><pre>{normalizeEmailSignature(String(item.payload.body ?? ""))}</pre></div> : null}
                 {item.action_type === "draft_text_message" && item.payload ? <div className="approval-email-preview"><div><strong>Text draft for:</strong> {String(item.payload?.business_name ?? "")} · {String(item.payload?.phone ?? "")}</div><pre>{String(item.payload?.body ?? "")}</pre><button type="button" onClick={() => copyDraft(item.id, String(item.payload?.body ?? ""))}>{copiedId === item.id ? "Copied" : "Copy text"}</button><div className="muted">Copy only — nothing is sent to this number.</div></div> : null}
               </div>
             </div>

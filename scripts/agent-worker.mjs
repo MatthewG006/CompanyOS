@@ -55,8 +55,12 @@ async function closeTaskForFinishedRun(pool, taskId) {
 }
 
 function formatCompanyEmail(body, postalAddress) {
-  const cleaned = body.trim().replace(/\s*Matthew\s+Sky Mountain Graphics\s+The peak of creativity\s*\(786\)\s*353-5194\s*$/i, "").trim();
-  return `${cleaned}\n\nMatthew\nSky Mountain Graphics\nThe peak of creativity\n(786) 353-5194\n${postalAddress}\nTo stop receiving these emails, reply with “unsubscribe”.`;
+  const inlineSignature = /\s*Matthew[\s,]+Sky Mountain Graphics[\s,]+["“”']?The peak of creativity["“”']?[\s,]*\(786\)\s*353-5194[ \t]*\.?/i;
+  const cleaned = body.replace(/\r\n?/g, "\n").replace(/\\r\\n|\\n/g, "\n").trim()
+    .replace(/\n*[^\n]*\nTo stop receiving these emails, reply with [“"]unsubscribe[”"]\.?\s*$/i, "")
+    .replace(new RegExp(`${inlineSignature.source}\\s*$`, "i"), "")
+    .trim();
+  return `${cleaned}\n\nMatthew\nSky Mountain Graphics\nThe peak of creativity\n(786) 353-5194\n\n${postalAddress}\nTo stop receiving these emails, reply with “unsubscribe”.`;
 }
 
 let stopping = false;
