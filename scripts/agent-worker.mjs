@@ -1236,6 +1236,40 @@ if (useDatabaseMode) {
                       proposalCount += 1;
                     }
                   }
+                  // Mirror propose_improvement (lib/ai/improvement.ts +
+                  // tool-registry.ts): structured improvement proposals,
+                  // deduped against pending/approved/recently-rejected.
+                  const canProposeImprovement = Array.isArray(task.agent_allowed_actions) && task.agent_allowed_actions.includes("request_improvement_proposal");
+                  if (canProposeImprovement && task.project_id) {
+                    let improvementCount = 0;
+                    for (const [idx, prop] of parsed.proposed_actions.slice(0, 5).entries()) {
+                      if (prop?.type !== "propose_improvement" || improvementCount >= 2) continue;
+                      const title = boundedText(prop.title, 160);
+                      const area = ["sales","marketing","operations","product","finance","support"].includes(prop.area) ? prop.area : "";
+                      const problem = boundedText(prop.problem, 800);
+                      const evidence = boundedText(prop.evidence, 800);
+                      const expectedImpact = boundedText(prop.expected_impact, 500);
+                      const effort = ["small","medium","large"].includes(prop.effort) ? prop.effort : "";
+                      const nextStep = boundedText(prop.next_step, 500);
+                      if (!title || !area || problem.length < 20 || evidence.length < 10 || !expectedImpact || !effort || nextStep.length < 10) continue;
+                      const dedupeKey = `${area}:${title.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().replace(/\s+/g, "-").slice(0, 120)}`;
+                      const dupe = await pool.query(
+                        `SELECT 1 FROM approvals WHERE project_id=$1 AND action_type='propose_improvement'
+                           AND payload->>'dedupe_key'=$2
+                           AND (status IN ('pending','approved') OR (status='rejected' AND decided_at > NOW() - INTERVAL '90 days'))
+                         LIMIT 1`, [task.project_id, dedupeKey]);
+                      if (dupe.rowCount) continue;
+                      await pool.query(
+                        `INSERT INTO approvals (project_id,requested_by,action,risk_level,reason,agent_run_id,agent_id,action_type,proposal_index,payload)
+                         VALUES ($1,$2,$3,'normal',$4,$5,$6,'propose_improvement',$7,$8::jsonb)
+                         ON CONFLICT (agent_run_id,proposal_index) WHERE agent_run_id IS NOT NULL AND proposal_index IS NOT NULL DO NOTHING`,
+                        [task.project_id, task.agent_name ?? "Agent", `Improvement (${area}, effort ${effort}): ${title} · for: ${task.title}`, problem, claimed.id, task.agent_id, idx,
+                         JSON.stringify({ title, area, problem, evidence, expected_impact: expectedImpact, effort, next_step: nextStep, dedupe_key: dedupeKey })],
+                      );
+                      improvementCount += 1;
+                      proposalCount += 1;
+                    }
+                  }
                 }
               }
             } catch (propErr) {

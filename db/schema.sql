@@ -743,3 +743,38 @@ CREATE TABLE IF NOT EXISTS command_plans (
 );
 CREATE INDEX IF NOT EXISTS idx_command_plans_pending ON command_plans(status,created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_command_plans_job ON command_plans(job_id);
+
+-- Self-improvement loop (improvement pack). Agents research from
+-- Company Brain context (Codex runs with network disabled, so no live
+-- browsing; outside facts are flagged as research gaps for the owner)
+-- and propose structured improvements. Proposals are approvals; only
+-- an approved proposal creates a follow-up task. No new table: the
+-- approvals rows carry the proposal and the owner's verdict, which
+-- the memory loader feeds back as improvement history (dedupe +
+-- learning). Manual apply like every schema change; no RLS needed.
+UPDATE agents SET allowed_actions=allowed_actions || '["request_improvement_proposal"]'::jsonb
+WHERE NOT (allowed_actions ? 'request_improvement_proposal');
+
+INSERT INTO task_schedules (project_id, agent_id, title, instructions, priority, days_of_week, time_of_day, timezone, enabled)
+SELECT p.id, a.id, 'Weekly marketing improvement research', 'Self-improvement research (marketing): analyze the Company Brain context you are given. You have NO live web access, so base every claim on that context and flag any outside fact you would need as a research gap for the owner instead of inventing it. Rotating topics, in order: content formats that earn engagement; local search and Google Business Profile; lead magnet and email list growth; landing page conversion; review and reputation building. Pick the first topic not covered by your recent improvement history in context. Propose at most TWO improvements via propose_improvement (title, area, problem, evidence from context, expected_impact, effort small|medium|large, next_step). Never repeat a pending, approved, or recently rejected idea from your improvement history. If nothing credible emerges, propose nothing and say why in the summary. The owner approves before anything changes; an approved proposal becomes a follow-up task.', 'normal', '[2]'::jsonb, '10:00', 'America/New_York', TRUE
+FROM projects p, agents a
+WHERE p.slug='sky-mountain-graphics' AND LOWER(a.name)='marketing'
+  AND NOT EXISTS (SELECT 1 FROM task_schedules s WHERE s.agent_id=a.id AND s.project_id=p.id AND s.title='Weekly marketing improvement research');
+
+INSERT INTO task_schedules (project_id, agent_id, title, instructions, priority, days_of_week, time_of_day, timezone, enabled)
+SELECT p.id, a.id, 'Weekly research and improvement scan', 'Self-improvement research (research): analyze the Company Brain context you are given, covering Sky Mountain Graphics, Sky Mountain Cloud, and Plenty of Plants. You have NO live web access, so base every claim on that context and flag any outside fact you would need as a research gap for the owner instead of inventing it. Rotating topics, in order: competitor offers in the local market; new channels for the three businesses; pricing benchmarks; customer objections and how to answer them; partnerships and directories. Pick the first topic not covered by your recent improvement history in context. Propose at most TWO improvements via propose_improvement (title, area, problem, evidence from context, expected_impact, effort small|medium|large, next_step). Never repeat a pending, approved, or recently rejected idea from your improvement history. If nothing credible emerges, propose nothing and say why in the summary. The owner approves before anything changes; an approved proposal becomes a follow-up task.', 'normal', '[3]'::jsonb, '10:00', 'America/New_York', TRUE
+FROM projects p, agents a
+WHERE p.slug='sky-mountain-graphics' AND LOWER(a.name)='research'
+  AND NOT EXISTS (SELECT 1 FROM task_schedules s WHERE s.agent_id=a.id AND s.project_id=p.id AND s.title='Weekly research and improvement scan');
+
+INSERT INTO task_schedules (project_id, agent_id, title, instructions, priority, days_of_week, time_of_day, timezone, enabled)
+SELECT p.id, a.id, 'Weekly sales improvement research', 'Self-improvement research (sales): analyze the Company Brain context you are given. You have NO live web access, so base every claim on that context and flag any outside fact you would need as a research gap for the owner instead of inventing it. Rotating topics, in order: offer packaging and pricing clarity; follow-up cadence and reply handling; referral partner channels; qualification criteria and pipeline hygiene; first-contact angles that earn replies. Pick the first topic not covered by your recent improvement history in context. Propose at most TWO improvements via propose_improvement (title, area, problem, evidence from context, expected_impact, effort small|medium|large, next_step). Never repeat a pending, approved, or recently rejected idea from your improvement history. If nothing credible emerges, propose nothing and say why in the summary. The owner approves before anything changes; an approved proposal becomes a follow-up task. Never contact anyone as part of this research.', 'normal', '[4]'::jsonb, '10:00', 'America/New_York', TRUE
+FROM projects p, agents a
+WHERE p.slug='sky-mountain-graphics' AND LOWER(a.name)='sales'
+  AND NOT EXISTS (SELECT 1 FROM task_schedules s WHERE s.agent_id=a.id AND s.project_id=p.id AND s.title='Weekly sales improvement research');
+
+INSERT INTO task_schedules (project_id, agent_id, title, instructions, priority, days_of_week, time_of_day, timezone, enabled)
+SELECT p.id, a.id, 'Weekly operations improvement review', 'Self-improvement research (operations): analyze the Company Brain context you are given. You have NO live web access, so base every claim on that context and flag any outside fact you would need as a research gap for the owner instead of inventing it. Rotating topics, in order: weekly owner time sinks to automate; approval queue bottlenecks; recurring work that should be a schedule; metrics the owner should see weekly; handoffs between agents that drop work. Pick the first topic not covered by your recent improvement history in context. Propose at most TWO improvements via propose_improvement (title, area, problem, evidence from context, expected_impact, effort small|medium|large, next_step). Never repeat a pending, approved, or recently rejected idea from your improvement history. If nothing credible emerges, propose nothing and say why in the summary. The owner approves before anything changes; an approved proposal becomes a follow-up task.', 'normal', '[5]'::jsonb, '10:00', 'America/New_York', TRUE
+FROM projects p, agents a
+WHERE p.slug='sky-mountain-graphics' AND LOWER(a.name)='ceo'
+  AND NOT EXISTS (SELECT 1 FROM task_schedules s WHERE s.agent_id=a.id AND s.project_id=p.id AND s.title='Weekly operations improvement review');
