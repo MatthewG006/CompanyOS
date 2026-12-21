@@ -1,5 +1,6 @@
 import { query, transaction } from "@/lib/db";
 import { sendGoogleEmail } from "@/lib/integrations/google";
+import { nextSendWindowStart } from "@/lib/workflows/send-window";
 
 type QueuedEmail = {
   id: string;
@@ -57,9 +58,12 @@ export async function processNextOutboundEmail() {
     const permanent = /COMPANYOS_POSTAL_ADDRESS|Reconnect Google|HTTP 4\d\d|no longer an active lead|opted out/i.test(detail);
     const status = permanent || message.attempt_count >= 5 ? "failed" : "queued";
     const retrySeconds = Math.min(900, 15 * 2 ** Math.max(0, message.attempt_count - 1));
+    // A transient-failure retry also respects the send window: a failure
+    // near noon retries next weekday morning, not at 12:15 PM.
+    const retryAt = nextSendWindowStart(new Date(Date.now() + retrySeconds * 1000), false);
     await query(`UPDATE outbound_messages SET status=$2,last_error=$3,sending_started_at=NULL,
-      next_attempt_at=CASE WHEN $2='queued' THEN NOW()+($4::text || ' seconds')::interval ELSE next_attempt_at END,updated_at=NOW()
-      WHERE id=$1 AND status='sending'`, [message.id, status, detail, retrySeconds]);
+      next_attempt_at=CASE WHEN $2='queued' THEN $4::timestamptz ELSE next_attempt_at END,updated_at=NOW()
+      WHERE id=$1 AND status='sending'`, [message.id, status, detail, retryAt.toISOString()]);
     return { id: message.id, status: status as "queued" | "failed" };
   }
 }
