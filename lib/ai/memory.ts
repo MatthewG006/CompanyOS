@@ -46,6 +46,24 @@ export async function loadAgentMemory(projectId: string | null, requestedScopes:
     } catch {
       // approvals payload not migrated yet; memory still loads.
     }
+
+    // Research feed: weekly outside-evidence briefs ingested as events
+    // (source research-feed). Latest 4, body bounded, newest first.
+    try {
+      const briefs = await query<{ title: string; area: string; topic: string; brief_date: string; body: string; sources: unknown }>(
+        `SELECT LEFT(title,160) AS title,
+                COALESCE(payload->>'area','') AS area,
+                LEFT(COALESCE(payload->>'topic',''),160) AS topic,
+                COALESCE(payload->>'brief_date',created_at::date::text) AS brief_date,
+                LEFT(COALESCE(payload->>'body',''),3500) AS body,
+                payload->'sources' AS sources
+           FROM events
+          WHERE project_id=$1 AND source='research-feed' AND event_type='research_brief'
+          ORDER BY created_at DESC LIMIT 4`, [projectId]);
+      if (briefs.rows.length) memory.research_briefs = briefs.rows;
+    } catch {
+      // events table not migrated yet; memory still loads.
+    }
   }
 
   if (scopes.has("tasks")) {

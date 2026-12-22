@@ -67,3 +67,18 @@ test("worker mirrors the proposal type with dedupe", () => {
   assert.match(worker, /dedupe_key/);
   assert.match(worker, /request_improvement_proposal/);
 });
+
+test("research feed loader and cite instruction are wired", () => {
+  const memory = readFileSync(new URL("../lib/ai/memory.ts", import.meta.url), "utf8");
+  assert.match(memory, /research_briefs/);
+  assert.match(memory, /source='research-feed' AND event_type='research_brief'/);
+  assert.match(memory, /ORDER BY created_at DESC LIMIT 4/);
+  assert.match(memory, /LEFT\(COALESCE\(payload->>'body',''\),3500\)/);
+  for (const schedule of IMPROVEMENT_SCHEDULES) {
+    assert.match(improvementInstructions(schedule.area), /Use research_briefs in context as your outside evidence, cite the brief date and source/);
+  }
+  const schema = readFileSync(new URL("../db/schema.sql", import.meta.url), "utf8");
+  const seed = readFileSync(new URL("../scripts/seed.mjs", import.meta.url), "utf8");
+  assert.equal(schema.split("Use research_briefs in context").length - 1, 4);
+  assert.equal(seed.split("Use research_briefs in context").length - 1, 4);
+});

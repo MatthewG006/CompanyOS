@@ -39,6 +39,7 @@ export type AgentMemory = {
   content_items?: Array<{ content_item_id: string; type: string; title: string; caption: string; status: string; image_url: string; image_options: string[]; scheduled_for: string | null; image_prompt?: string }>;
   recent_image_history?: Array<{ prompt: string; status: string; created_at: string }>;
   improvement_history?: Array<{ title: string; area: string; status: string; created_at: string }>;
+  research_briefs?: Array<{ title: string; area: string; topic: string; brief_date: string; body: string; sources: unknown }>;
   support_case?: { case_id: string; title: string; description: string; priority: string; status: string; contact_name: string | null; organization: string | null };
   wordpress?: unknown;
   gmail_follow_up?: unknown;
