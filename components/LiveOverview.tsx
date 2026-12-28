@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { usePolling } from "./usePolling";
 import type { DashboardData } from "@/lib/types";
 import { ApprovalList } from "./ApprovalList";
+import { GeneratedImages } from "./GeneratedImages";
 import { AskCompanyOS } from "./AskCompanyOS";
 import { MechanicPanel } from "./MechanicPanel";
 import { DemoBanner } from "./DemoBanner";
@@ -62,6 +63,7 @@ export function LiveOverview({ initial }: { initial: DashboardData }) {
 
   return <div className="page-wrap">
     <AttentionBlock data={data} />
+    <GeneratedImages images={data.generated_images} />
     <DemoBanner source={data.source} />
     <header className="topbar">
       <div>

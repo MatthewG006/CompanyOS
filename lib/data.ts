@@ -1,4 +1,9 @@
 import { databaseAvailable, query } from "./db";
+import {
+  generatedImagesFromRuns,
+  type GeneratedImage,
+  type GeneratedImageRunRow,
+} from "./generated-images";
 import type {
   Agent,
   Approval,
@@ -218,6 +223,22 @@ async function sliceApprovals(): Promise<Approval[]> {
       FROM approvals a LEFT JOIN projects p ON p.id=a.project_id
       LEFT JOIN content_items ci ON ci.id::text=a.payload->>'content_item_id' AND ci.project_id=a.project_id
       WHERE a.status='pending' ORDER BY a.created_at DESC LIMIT 25`)).rows;
+}
+
+
+async function sliceGeneratedImages(): Promise<GeneratedImage[]> {
+  if ((await dbSource()) === "demo") return [];
+  // Recent image-generation runs, newest first. Attached generations are
+  // filtered out in generatedImagesFromRuns (Planner's design studio owns
+  // those); what remains is the unattached gallery on the Overview.
+  const rows = (await query<GeneratedImageRunRow>(`SELECT r.id,r.status,r.error,r.input,r.result,
+      r.created_at::text,r.completed_at::text,p.name AS project_name,a.name AS agent_name,
+      t.title AS task_title
+      FROM agent_runs r LEFT JOIN tasks t ON t.id=r.task_id
+      LEFT JOIN projects p ON p.id=t.project_id LEFT JOIN agents a ON a.id=r.agent_id
+      WHERE r.input ? 'image_generation' OR r.result ? 'image_generation'
+      ORDER BY COALESCE(r.completed_at,r.created_at) DESC LIMIT 60`)).rows;
+  return generatedImagesFromRuns(rows);
 }
 
 async function sliceIntegrations(): Promise<IntegrationConnection[]> {
@@ -549,12 +570,13 @@ export async function getResultsData() {
 /** The full dashboard. Only the Overview, /api/overview and the command
  *  router need every slice; everything else uses a per-domain loader. */
 export async function getDashboardData(): Promise<DashboardData> {
-  const [projects, agents, tasks, events, approvals, system_checks, integrations, finance, external, sync_runs, contacts, meetings, attention_items] = await Promise.all([
+  const [projects, agents, tasks, events, approvals, generated_images, system_checks, integrations, finance, external, sync_runs, contacts, meetings, attention_items] = await Promise.all([
     sliceProjects(),
     sliceAgents(),
     sliceTasks(),
     sliceEvents(),
     sliceApprovals(),
+    sliceGeneratedImages(),
     sliceSystemChecks(),
     sliceIntegrations(),
     sliceFinance(),
@@ -572,6 +594,7 @@ export async function getDashboardData(): Promise<DashboardData> {
     tasks,
     events,
     approvals,
+    generated_images,
     system_checks,
     integrations,
     finance,
