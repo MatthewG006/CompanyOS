@@ -598,3 +598,19 @@ html, body { overflow-x: clip; }
 .voice-approval-item strong { display: block; font-size: 13px; line-height: 1.35; }
 .voice-approval-meta { color: #74819c; font-size: 11px; margin-top: 2px; line-height: 1.45; }
 .voice-confirm { margin: 0 14px 10px; padding: 10px 12px; border: 1px solid var(--warn); background: #fffaf0; border-radius: 10px; color: #6b5310; font-size: 12px; line-height: 1.5; }
+
+/* Generated-images gallery (Overview): approved generations that are not
+   attached to a Planner post, shown for review before anything posts. */
+.generated-images .panel-copy { margin: -4px 0 14px; }
+.generated-image-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; }
+.generated-image-card { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: #ffffff; min-width: 0; }
+.generated-image-card img { width: 100%; aspect-ratio: 1 / 1; object-fit: cover; display: block; }
+.generated-image-placeholder { aspect-ratio: 1 / 1; display: grid; place-items: center; background: var(--panel-2); color: var(--muted); font-size: 13px; font-weight: 700; text-align: center; padding: 16px; }
+.generated-image-body { padding: 12px; display: grid; gap: 6px; }
+.generated-image-body strong { font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
+.generated-image-badges { display: flex; flex-wrap: wrap; gap: 5px; }
+.generated-image-badges span { border: 1px solid var(--border); background: var(--panel-2); color: #52707e; border-radius: 999px; padding: 2px 8px; font-size: 10px; font-weight: 700; }
+.generated-image-error { color: #c2434f; font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
+.generated-image-body details { font-size: 11px; color: var(--muted); }
+.generated-image-body summary { cursor: pointer; font-weight: 700; }
+.generated-image-body details p { margin: 6px 0 0; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }

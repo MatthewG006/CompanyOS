@@ -1,3 +1,7 @@
+import type { GeneratedImage } from "./generated-images";
+
+export type { GeneratedImage };
+
 export type Project = {
   id: string;
   company_name: string;
@@ -250,6 +254,7 @@ export type DashboardData = {
   tasks: Task[];
   events: EventItem[];
   approvals: Approval[];
+  generated_images: GeneratedImage[];
   system_checks: SystemCheck[];
   integrations: IntegrationConnection[];
   finance: FinancialSnapshot;
