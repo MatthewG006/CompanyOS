@@ -5,12 +5,14 @@ import { apiError, apiErrorFrom, databaseUnavailable } from "@/lib/api-errors";
 import { databaseAvailable, query, transaction } from "@/lib/db";
 import {
   authorizedGeneratedImageRequest,
+  captionScheduleInstructions,
   generatedImageDraftTitle,
   generatedImageKey,
   handledContentItemId,
   hiddenGeneratedImageKeys,
   isAttachableContentStatus,
   mergeImageOptions,
+  nextOpenCadenceSlot,
   parseGeneratedImageAction,
   retryGenerationSpec,
   type GeneratedImageLedgerEvent,
@@ -315,8 +317,8 @@ export async function POST(request: Request) {
         if (run.project_id && parsed.projectId && parsed.projectId !== run.project_id) {
           return fail(400, "That image belongs to a different business.");
         }
-        const project = await client.query<{ id: string }>(
-          "SELECT id FROM projects WHERE id=$1",
+        const project = await client.query<{ id: string; name: string }>(
+          "SELECT id,name FROM projects WHERE id=$1",
           [projectId],
         );
         if (!project.rows[0]) return fail(404, "Project not found.");
@@ -352,11 +354,102 @@ export async function POST(request: Request) {
             via: "create_draft",
           },
         });
+        // Auto caption + schedule: queue Marketing to write the caption
+        // and file ONE schedule_content_item approval for the next open
+        // cadence slot. Nothing schedules or posts here — the owner
+        // approves the exact image + caption + time on that card.
+        let autoCaptionSchedule: Record<string, unknown> | null = null;
+        if (parsed.autoCaptionSchedule) {
+          const projectName = project.rows[0].name;
+          const marketing = await client.query<{ id: string }>(
+            "SELECT id FROM agents WHERE lower(name)='marketing' LIMIT 1",
+          );
+          const takenRows = await client.query<{ scheduled_at: string }>(
+            `SELECT scheduled_at::text AS scheduled_at FROM content_items
+              WHERE project_id=$1 AND status='scheduled' AND scheduled_at IS NOT NULL
+             UNION ALL
+             SELECT payload->>'scheduled_at' FROM approvals
+              WHERE project_id=$1 AND action_type='schedule_content_item'
+                AND status='pending' AND payload->>'scheduled_at' IS NOT NULL`,
+            [projectId],
+          );
+          const proposedScheduledAt = nextOpenCadenceSlot(
+            projectName,
+            new Date(),
+            takenRows.rows.map((row) => new Date(row.scheduled_at)),
+          );
+          if (!marketing.rows[0] || !proposedScheduledAt) {
+            autoCaptionSchedule = {
+              queued: false,
+              reason: !marketing.rows[0]
+                ? "No Marketing agent exists to draft the caption."
+                : `${projectName} has no posting cadence, so no slot was proposed.`,
+            };
+          } else {
+            const taskTitle = `Caption and schedule proposal: ${title}`.slice(0, 200);
+            const task = await client.query<{ id: string }>(
+              `INSERT INTO tasks (project_id,agent_id,title,priority,status)
+               VALUES ($1,$2,$3,'normal','todo') RETURNING id`,
+              [projectId, marketing.rows[0].id, taskTitle],
+            );
+            const queued = await queueTaskExecution(client, {
+              projectId,
+              agentId: marketing.rows[0].id,
+              taskId: task.rows[0].id,
+              title: taskTitle,
+              priority: "normal",
+              source: "owner_generated_image_caption_schedule",
+              instructions: captionScheduleInstructions({
+                projectName,
+                contentItemId,
+                title,
+                imageUrl,
+                imagePrompt: entry.prompt,
+                ownerCaption: parsed.caption,
+                proposedScheduledAt,
+              }),
+              instructionsHeading: "Owner request (generated image sent to Planner):",
+              inputExtras: {
+                generated_image_caption_schedule: {
+                  content_item_id: contentItemId,
+                  image_url: imageUrl,
+                  proposed_scheduled_at: proposedScheduledAt,
+                  image_key: imageKey,
+                },
+              },
+            });
+            if (queued) {
+              await recordEvent(client, {
+                eventType: "generated_image_caption_schedule_queued",
+                title: "Owner queued Marketing caption + schedule proposal for a generated image",
+                projectId,
+                payload: {
+                  image_key: imageKey,
+                  run_id: run.id,
+                  content_item_id: contentItemId,
+                  task_id: task.rows[0].id,
+                  proposed_scheduled_at: proposedScheduledAt,
+                },
+              });
+              autoCaptionSchedule = {
+                queued: true,
+                task_id: task.rows[0].id,
+                proposed_scheduled_at: proposedScheduledAt,
+              };
+            } else {
+              autoCaptionSchedule = {
+                queued: false,
+                reason: "The Marketing agent no longer exists.",
+              };
+            }
+          }
+        }
         return ok({
           action: "create_draft",
           image_key: imageKey,
           content_item_id: contentItemId,
           planner_url: "/planner",
+          ...(autoCaptionSchedule ? { auto_caption_schedule: autoCaptionSchedule } : {}),
         });
       }
 
