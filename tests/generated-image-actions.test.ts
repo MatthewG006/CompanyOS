@@ -3,11 +3,13 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   authorizedGeneratedImageRequest,
+  captionScheduleInstructions,
   generatedImageDownloadName,
   generatedImageDraftTitle,
   hiddenGeneratedImageKeys,
   isAttachableContentStatus,
   mergeImageOptions,
+  nextOpenCadenceSlot,
   parseGeneratedImageAction,
   retryGenerationSpec,
 } from "../lib/generated-image-actions.ts";
@@ -210,8 +212,17 @@ test("route writes through existing paths with no schema change or auto-posting"
   assert.match(route, /owner_retry_image_generation/);
   assert.match(route, /retry_of_run_id/);
   assert.doesNotMatch(route, /INSERT INTO approvals/);
-  // Nothing schedules or publishes from here.
-  assert.doesNotMatch(route, /scheduled_at|status='scheduled'|status='published'/);
+  // Nothing schedules or publishes from here: auto caption/schedule only
+  // queues a Marketing task whose schedule_content_item proposal still
+  // needs the owner's approval of the exact image, caption, and time.
+  // The route only reads status='scheduled' to skip taken cadence slots;
+  // it never writes a post into scheduled/published itself.
+  assert.match(route, /status='scheduled' AND scheduled_at IS NOT NULL/);
+  assert.doesNotMatch(route, /SET[^`]*status='(scheduled|published)'/);
+  assert.doesNotMatch(route, /'(scheduled|published)','owner'/);
+  assert.match(route, /owner_generated_image_caption_schedule/);
+  assert.match(route, /nextOpenCadenceSlot/);
+  assert.match(route, /generated_image_caption_schedule_queued/);
   // Dismiss/restore are ledger events only — no deletes anywhere.
   assert.doesNotMatch(route, /DELETE FROM/);
   assert.match(route, /generated_image_dismissed/);
@@ -238,4 +249,79 @@ test("gallery cards expose every approved action", () => {
   assert.match(component, /no extra approval card/);
   assert.match(component, /never replaced/);
   assert.match(component, /image file stays put/);
+});
+
+test("auto caption/schedule flag parses only as an explicit true", () => {
+  const on = parseGeneratedImageAction({
+    action: "create_draft",
+    run_id: RUN_ID,
+    auto_caption_schedule: true,
+  });
+  assert.equal(on?.autoCaptionSchedule, true);
+  const off = parseGeneratedImageAction({ action: "create_draft", run_id: RUN_ID });
+  assert.equal(off?.autoCaptionSchedule, false);
+  const junk = parseGeneratedImageAction({
+    action: "create_draft",
+    run_id: RUN_ID,
+    auto_caption_schedule: "yes",
+  });
+  assert.equal(junk?.autoCaptionSchedule, false);
+});
+
+test("next open cadence slot follows each brand's ET cadence and skips taken slots", () => {
+  // Wed 2026-12-30 13:17 EST: Graphics next is tonight Wed 7:00 PM ET.
+  const wedAfternoon = new Date("2026-12-30T18:17:00.000Z");
+  assert.equal(
+    nextOpenCadenceSlot("Sky Mountain Graphics", wedAfternoon, []),
+    "2026-12-31T00:00:00.000Z",
+  );
+  // Tonight taken by a scheduled post -> Thu 12:30 PM ET.
+  assert.equal(
+    nextOpenCadenceSlot("Sky Mountain Graphics", wedAfternoon, [
+      new Date("2026-12-31T00:00:00.000Z"),
+    ]),
+    "2026-12-31T17:30:00.000Z",
+  );
+  // Cloud from the same moment: Thu 7:30 PM ET.
+  assert.equal(
+    nextOpenCadenceSlot("Sky Mountain Cloud", wedAfternoon, []),
+    "2027-01-01T00:30:00.000Z",
+  );
+  // A slot earlier today never counts: Wed 8 PM ET -> Graphics Thu 12:30 PM.
+  assert.equal(
+    nextOpenCadenceSlot("Sky Mountain Graphics", new Date("2026-12-31T01:00:00.000Z"), []),
+    "2026-12-31T17:30:00.000Z",
+  );
+  // Summer EDT offset: Tue 2027-06-01 9 AM ET -> Graphics Tue 12:30 PM EDT.
+  assert.equal(
+    nextOpenCadenceSlot("Sky Mountain Graphics", new Date("2027-06-01T13:00:00.000Z"), []),
+    "2027-06-01T16:30:00.000Z",
+  );
+  // No cadence, no automatic slot.
+  assert.equal(nextOpenCadenceSlot("Plenty of Plants", wedAfternoon, []), null);
+});
+
+test("caption/schedule brief names the exact item, image, and slot, approval-gated", () => {
+  const brief = captionScheduleInstructions({
+    projectName: "Sky Mountain Graphics",
+    contentItemId: ITEM_ID,
+    title: "Bakery catering",
+    imageUrl: "https://example.com/bakery.png",
+    imagePrompt: "Bakery catering spread",
+    ownerCaption: "",
+    proposedScheduledAt: "2026-12-31T00:00:00.000Z",
+  });
+  assert.match(brief, new RegExp(ITEM_ID));
+  assert.match(brief, /https:\/\/example\.com\/bakery\.png/);
+  assert.match(brief, /2026-12-31T00:00:00\.000Z/);
+  assert.match(brief, /exactly ONE schedule_content_item proposal/);
+  assert.match(brief, /no invented stats, testimonials, clients, prices, or results/);
+  assert.match(brief, /owner approves the exact image, caption, and time/);
+});
+
+test("create-draft form offers auto caption + schedule, on by default", () => {
+  const component = read("../components/GeneratedImages.tsx");
+  assert.match(component, /Auto caption \+ schedule proposal/);
+  assert.match(component, /auto_caption_schedule: draftAutoSchedule\[image\.id\] \?\? true/);
+  assert.match(component, /Nothing schedules or posts until you approve/);
 });

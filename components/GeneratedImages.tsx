@@ -83,6 +83,7 @@ export function GeneratedImages({ images }: { images: GeneratedImage[] }) {
   const [draftTitles, setDraftTitles] = useState<Record<string, string>>({});
   const [draftCaptions, setDraftCaptions] = useState<Record<string, string>>({});
   const [draftTypes, setDraftTypes] = useState<Record<string, string>>({});
+  const [draftAutoSchedule, setDraftAutoSchedule] = useState<Record<string, boolean>>({});
   const [draftProjects, setDraftProjects] = useState<Record<string, string>>({});
   const [attachTargets, setAttachTargets] = useState<Record<string, string>>({});
   const [retryQueued, setRetryQueued] = useState<Record<string, boolean>>({});
@@ -447,6 +448,26 @@ export function GeneratedImages({ images }: { images: GeneratedImage[] }) {
                         <option value="story">Story</option>
                       </select>
                     </label>
+                    <label className="router-field">
+                      <span>
+                        <input
+                          type="checkbox"
+                          checked={draftAutoSchedule[image.id] ?? true}
+                          onChange={(event) =>
+                            setDraftAutoSchedule((current) => ({
+                              ...current,
+                              [image.id]: event.target.checked,
+                            }))
+                          }
+                        />{" "}
+                        Auto caption + schedule proposal
+                      </span>
+                      <span className="muted">
+                        Marketing drafts the caption and proposes the next open cadence slot.
+                        Nothing schedules or posts until you approve the exact image, caption,
+                        and time.
+                      </span>
+                    </label>
                     <button
                       type="button"
                       className="refresh-button"
@@ -460,11 +481,23 @@ export function GeneratedImages({ images }: { images: GeneratedImage[] }) {
                             content_type: draftTypes[image.id] ?? "post",
                             title: draftTitles[image.id] ?? cardTitle(image),
                             caption: draftCaptions[image.id] ?? "",
+                            auto_caption_schedule: draftAutoSchedule[image.id] ?? true,
                           },
-                          (data) =>
-                            data.already_created
-                              ? "That draft was already created — find it in Planner."
-                              : "Planner draft created with this image as its approved visual. Review and schedule it in Planner when ready.",
+                          (data) => {
+                            if (data.already_created) {
+                              return "That draft was already created — find it in Planner.";
+                            }
+                            const auto = data.auto_caption_schedule as
+                              | { queued?: boolean; proposed_scheduled_at?: string; reason?: string }
+                              | undefined;
+                            if (auto?.queued && auto.proposed_scheduled_at) {
+                              return `Planner draft created. Marketing is drafting the caption and will file a schedule approval for ${formatWhen(auto.proposed_scheduled_at)} — approve the exact image, caption, and time there before anything posts.`;
+                            }
+                            if (auto && !auto.queued) {
+                              return `Planner draft created with this image as its approved visual. Auto caption/schedule was not queued: ${auto.reason ?? "not available for this business."} Review and schedule it in Planner when ready.`;
+                            }
+                            return "Planner draft created with this image as its approved visual. Review and schedule it in Planner when ready.";
+                          },
                         )
                       }
                     >
