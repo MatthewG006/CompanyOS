@@ -215,7 +215,11 @@ test("route writes through existing paths with no schema change or auto-posting"
   // Nothing schedules or publishes from here: auto caption/schedule only
   // queues a Marketing task whose schedule_content_item proposal still
   // needs the owner's approval of the exact image, caption, and time.
-  assert.doesNotMatch(route, /status='scheduled'|status='published'/);
+  // The route only reads status='scheduled' to skip taken cadence slots;
+  // it never writes a post into scheduled/published itself.
+  assert.match(route, /status='scheduled' AND scheduled_at IS NOT NULL/);
+  assert.doesNotMatch(route, /SET[^`]*status='(scheduled|published)'/);
+  assert.doesNotMatch(route, /'(scheduled|published)','owner'/);
   assert.match(route, /owner_generated_image_caption_schedule/);
   assert.match(route, /nextOpenCadenceSlot/);
   assert.match(route, /generated_image_caption_schedule_queued/);
